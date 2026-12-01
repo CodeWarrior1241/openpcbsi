@@ -351,7 +351,7 @@ def t_no_user_paths():
         files = [f for f in g.stdout.splitlines() if not set(f.split("/")[:-1]) & skip_dirs]
     else:
         files = []
-        for top in ("openpcbsi", "tests", "docs", "boards", "deps"):
+        for top in ("openpcbsi", "tests", "docs", "deps"):
             for dp, dns, fns in os.walk(os.path.join(ROOT, top)):
                 dns[:] = [x for x in dns if x not in skip_dirs]
                 files += [os.path.relpath(os.path.join(dp, fn), ROOT) for fn in fns]

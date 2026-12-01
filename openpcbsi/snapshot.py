@@ -21,7 +21,7 @@ import sys
 
 from . import padgeom
 
-SNAPSHOT_VERSION = 12  # 12: copper graphics and text (copper_gfx); no-net copper is copper
+SNAPSHOT_VERSION = 19  # 19: a trailing line break adds no line; 18: multi-line text, top and bottom alignment; 17: text variables resolved; 16: text pen clamped to a quarter of its size; 15: justified text offset, chamfered round corners, via pads kept where a pad overlaps; 14: zones on mask and paste layers, paste shapes; 13: silkscreen (silk); 12: copper graphics and text (copper_gfx); no-net copper is copper
                        # 11: coordinates kept to 1 nm (KiCad's unit), each standard pad's exact core and radius
                        #     (padgeom.core), each arc chord with its arc's centre and radius, padstacks per layer
                        # 10: footprint body outline (convex hull of its fabrication-layer shapes)
@@ -285,7 +285,7 @@ def extract(board_path):
                 dl = p.GetDelta(lid) if shp_ == "trapezoid" else None
                 return padgeom.core(shp_, sz_.x * NM, sz_.y * NM, px, py, rot, p.GetRoundRectCornerRadius(lid) * NM if shp_ in
                                     ("roundrect", "chamfered_rect") else 0.0, (dl.x * NM, dl.y * NM) if dl is not None else (0.0, 0.0),
-                                    shp_ == "chamfered_rect" and p.GetChamferRectRatio(lid) > 0 and p.GetChamferPositions(lid) != 0)
+                                    shp_ == "chamfered_rect" and p.GetChamferPositions(lid) != 0)
             core = core_of(slay)
             # padstacks (KiCad 9+): a pad whose shape differs per copper layer gets every layer's polygon
             # and core; `poly` stays the shape of its first copper layer
@@ -321,7 +321,9 @@ def extract(board_path):
     snap["footprints"] = fps
     snap["pads"] = pads
     snap["mask_shapes"] = _mask_shapes(pcbnew, b)
+    snap["paste_shapes"] = _mask_shapes(pcbnew, b, paste=True)
     snap["copper_gfx"] = _copper_gfx(pcbnew, b, lid2name)
+    snap["silk"] = _copper_gfx(pcbnew, b, {pcbnew.F_SilkS: "F.SilkS", pcbnew.B_SilkS: "B.SilkS"}, silk=True)
     return snap
 
 
@@ -420,7 +422,7 @@ def _protect(pcbnew, v, ds):
         return {"filled": None, "capped": None, "plugged": [None, None]}
 
 
-def _copper_gfx(pcbnew, b, lid2name):
+def _copper_gfx(pcbnew, b, lid2name, silk=False):
     """Copper that is not a track, pad, via or zone: graphic shapes and text on copper layers, board
     and footprint level. Each item: {layer, net, src, segs: [[x1, y1, x2, y2, width]], arcs: [[x1, y1,
     x2, y2, width, cx, cy, r]], polys, exact}. Lines, arcs and circles are exact strokes (a filled
@@ -487,32 +489,55 @@ def _copper_gfx(pcbnew, b, lid2name):
                 d.TransformTextToPolySet(s, 0, 1000, pcbnew.ERROR_INSIDE)
             it["polys"] = _polyset(s)
             it["exact"] = False
+            if silk:
+                pos = d.GetPosition()
+                font = d.GetFont() if hasattr(d, "GetFont") else None
+                if font is not None and hasattr(font, "IsOutline"):
+                    outline = bool(font.IsOutline())
+                else:                        # the bindings return some fonts unwrapped: go by the font's name
+                    outline = (d.GetFontName() if hasattr(d, "GetFontName") else "") not in ("", "KiCad Font")
+                # the pen KiCad draws with (0 in the file means its default, size / 8); none for an outline font
+                it.update(text=d.GetShownText(False) if hasattr(d, "GetShownText") else d.GetText(), text_h=d.GetTextHeight() * NM,
+                          thickness=None if outline else d.GetEffectiveTextPenWidth() * NM, x=pos.x * NM, y=pos.y * NM,
+                          knockout=bool(getattr(d, "IsKnockout", lambda: False)()), textbox=cls == "PCB_TEXTBOX")
         else:
             continue
+        if silk:
+            it["ref"] = ref
         if it["segs"] or it["arcs"] or it["polys"]:
             out.append(it)
     return out
 
 
-def _mask_shapes(pcbnew, b):
-    """Graphic shapes on the mask layers (board and footprint level): further openings in the mask."""
+def _mask_shapes(pcbnew, b, paste=False):
+    """Graphic shapes and zones on the mask layers (board and footprint level): further openings in the
+    mask; with `paste`, on the paste layers: further paste. A zone on several layers (copper and mask,
+    say) fills each of them."""
     out = []
-    ids = {pcbnew.F_Mask: "F.Mask", pcbnew.B_Mask: "B.Mask"}
-    items = list(b.GetDrawings())
-    for f in b.GetFootprints():
-        items += list(f.GraphicalItems())
-    for d in items:
-        l = d.GetLayer()
-        if l not in ids or not hasattr(d, "TransformShapeToPolygon"):
+    ids = {pcbnew.F_Paste: "F.Paste", pcbnew.B_Paste: "B.Paste"} if paste else {pcbnew.F_Mask: "F.Mask", pcbnew.B_Mask: "B.Mask"}
+    for z in b.Zones():
+        if z.GetIsRuleArea():
             continue
-        try:
-            s = pcbnew.SHAPE_POLY_SET()
-            d.TransformShapeToPolygon(s, l, 0, 2000, pcbnew.ERROR_OUTSIDE)
-            polys = _polyset(s)
-        except Exception:
-            continue
-        if polys:
-            out.append({"layer": ids[l], "polys": polys})
+        for l in z.GetLayerSet().Seq():
+            if l not in ids:
+                continue
+            polys = _polyset(z.GetFilledPolysList(l)) if z.IsFilled() and z.HasFilledPolysForLayer(l) else []
+            if not polys:
+                polys = _polyset(z.Outline())
+            if polys:
+                out.append({"layer": ids[l], "polys": polys, "src": "zone"})
+    # graphics and text: read as copper graphics are (strokes, filled shapes, text glyphs), each item one
+    # outline (TransformShapeToPolygon would give a text's box and a stroked rectangle's full stroke outside)
+    from .parse import use
+    use()
+    from shapely import geometry, ops
+    from .parse import shapes as shp
+    for it in _copper_gfx(pcbnew, b, ids, silk=True):
+        parts = [(geometry.LineString([(x1, y1), (x2, y2)]) if (x1, y1) != (x2, y2) else geometry.Point(x1, y1)).buffer(max(w, 1e-6) / 2, quad_segs=16)
+                 for x1, y1, x2, y2, w, *_ in it["segs"] + it["arcs"]]
+        parts += [geometry.Polygon(pl[0], pl[1:]).buffer(0) for pl in it["polys"] if len(pl[0]) >= 3]
+        if parts:
+            out.append({"layer": it["layer"], "polys": shp.rings(ops.unary_union(parts))})
     return out
 
 

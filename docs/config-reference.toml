@@ -1,0 +1,184 @@
+# openpcbsi board config: every section, with comments. A reference, not a board.
+#
+# A board's config belongs to the board: keep it beside the board as <board>.openpcbsi.toml, in the
+# board's own repository. Every openpcbsi command uses that file when no -c is given;
+# `python3 -m openpcbsi init BOARD` drafts it from the board (with what it assumed, as comments).
+# Every key has a default (openpcbsi/config.py), so a config holds only what differs. The values
+# below are examples for an 8-layer FPGA board: replace them with the board's own, and say where
+# each limit comes from in a comment.
+
+[board]
+raster_res = 0.025              # mm: raster of the board's copper (measurements are refined on the vector data)
+reference_nets = ["GND"]        # nets that are reference planes
+power_as_reference = false      # count power planes as references too
+
+# ---- signal classes: nets by name pattern, with what the board cannot tell -------------------------
+[classes.GT]                    # multi-gigabit transceivers
+patterns = ["GT_*", "REFCLK*"]
+rise_ps = 35                    # from the device data sheet (say which table)
+nyquist_ghz = 6.25              # half the bit rate
+z_diff = 100.0                  # target differential impedance, ohm
+z_tol = 10.0                    # percent
+min_spacing_mm = 0.5            # from any other net
+
+[classes.LVDS]
+patterns = ["LVDS_*"]
+rise_ps = 300
+nyquist_ghz = 1.0
+z_diff = 100.0
+z_tol = 10.0
+min_spacing_mm = 0.36
+min_spacing_pairs_mm = 0.0      # 0 = reported, not judged
+
+# ---- fields: areas where routing rules are relaxed (BGA escape, connector) -------------------------
+[areas.bga]
+footprints = ["U1"]
+margin = 0.0
+
+# layers each signal layer is referenced to (when not the nearest planes)
+[reference_layers]
+"F.Cu" = ["In1.Cu"]
+"B.Cu" = ["In6.Cu"]
+
+[pairs]
+suffixes = [["_P", "_N"], ["+", "-"]]
+
+# ---- rules: which classes each check applies to, and its limits ----------------------------------
+[rules.ref_plane]
+classes = ["GT", "LVDS"]
+margin_h = 3.0                  # reference copper wanted this many dielectric heights either side
+limit_mm = 0.0
+[rules.split_crossing]
+classes = ["GT", "LVDS"]
+[rules.return_via]
+classes = ["GT", "LVDS"]
+limit_mm = 1.0                  # a ground via within this of each layer change
+[rules.via_stub]
+classes = ["GT", "LVDS"]
+factor = 3.0
+[rules.edge_distance]
+classes = ["GT", "LVDS"]
+board_edge_mm = 1.0
+plane_edge_mm = 1.0
+[rules.stitching]
+classes = ["GT"]
+max_gap_mm = 2.3                # lambda/10 at the class's Nyquist
+band_mm = 1.5
+board_edge_gap_mm = 5.0
+[rules.pair_coupling]
+classes = ["GT", "LVDS"]
+max_gap_mm = 0.18
+limit_mm = 1.0
+[rules.parallel]
+classes = ["GT", "LVDS"]
+max_spacing_mm = 1.0
+[rules.pad_plane]
+classes = ["GT", "LVDS"]
+[rules.decap]
+via_mm = 0.3
+load_refs = ["U1"]
+load_mm = 15.0
+[rules.stubs]
+classes = ["GT", "LVDS"]
+[rules.thermal_vias]
+parts = ["U10"]
+
+# ---- 2D cross-sections -------------------------------------------------------------------------
+[xsec]
+res_um = 5.0
+mask_er = 3.8
+roughness_um = 0.4              # an assumption unless the fabricator states it
+freqs_ghz = [0.1, 1.0, 6.25]
+er_ref_ghz = 1.0
+fab = []                        # the fabricator's own impedance figures, when it gives them
+
+# ---- rails (DC drop, PDN impedance) ------------------------------------------------------------
+# One table per rail. Without current_a a rail is current_assumed and its drop is never worse than a warning.
+[rails.VCCINT]
+net = "VCCINT"
+regulator = "U11"
+v = 0.85
+tol_pct = 3.0
+current_a = 3.0                 # say where the estimate comes from
+source = "R14"                  # the pad on this net is the source (a shunt, the regulator's output)
+sense = "CORE_SNS"              # remote sense net, when the regulator senses at the load
+loads = ["U1"]
+ripple_pct = 3.0                # PDN target: ripple_pct of v at step_a
+step_a = 1.5
+
+# ---- engines: openpcbsi's own solvers, or KiPI (deps/, pinned in deps/kipi.lock) -------------------
+[engines]
+dc = "openpcbsi"                # or "kipi" (needs [kipi] and [kipi.input])
+pdn = "openpcbsi"
+cross_check = false             # with kipi: run openpcbsi's solver beside it and compare
+
+[kipi]
+ferrite_dcr_ohm = 0.15
+max_series_ohm = 1.0
+max_edge_mm = 0.5
+ac_max_edge_mm = 1.0
+ac_points_per_decade = 25
+bandwidth_khz = 50.0
+
+[kipi.input]                    # the input rail and the series parts it passes
+net = "+12V"
+chain = ["R2", "Q1", "F1"]
+source = "J4"
+v = 12.0
+resistances = { Q1 = 0.06, F1 = 0.01 }
+
+[pdn]
+cell_mm = 0.5
+fmin_hz = 1e5
+fmax_hz = 1e9
+points = 100
+
+[dc]
+cell_mm = 0.1
+
+# ---- thermal ----------------------------------------------------------------------------------
+[thermal]
+cell_mm = 1.0
+ambient_c = 25.0
+h_top = 10.0
+h_bot = 10.0
+[thermal.parts]
+U1 = { power_w = 4.0, theta_jb = 4.0 }
+
+# ---- crosstalk, transmission lines, channels ------------------------------------------------------
+[crosstalk]
+classes = ["GT", "LVDS"]
+max_spacing_mm = 0.6
+top = 30
+
+[si]
+fmax_ghz = 40.0
+
+[channels.RX0]                  # a serial link end to end: nets and series parts, its bit rate, its masks
+path = ["GT_RX0_C_P", "cap:100n", "GT_RX0_P"]
+bitrate_gbps = 12.5
+rise_ps = 35
+masks = { sdd11_db = -10.0, sdd11_fmax_ghz = 6.25, ild_db = 1.0, ild_fmax_ghz = 12.5 }
+
+# ---- the manufacturing review (`openpcbsi dfm`) --------------------------------------------------
+[dfm]
+fab = "sierra"                  # a profile name (openpcbsi/fabs/) or a file
+service = "custom"              # the profile's service the board is ordered under ("" = its default)
+mask_color = "green"
+ipc_class = 2
+edge_rails = false              # assembled with edge rails (they carry parts and fiducials near the edge)
+via_cover = ""                  # tented, plugged or filled; "" = the fabricator's default for vias in pads
+stencil_mm = 0.12               # the stencil thickness that will be ordered (Sierra publishes no guide)
+[dfm.fab_limits]                # override a resolved limit (marked "config" in the report)
+# mask_web_mm = 0.12
+
+[reflow]
+travel = ""                     # board axis along the oven belt (x, -x, y, -y); "" = not known
+[reflow.parts.L1]
+mass_g = 2.4
+height_mm = 4.0
+
+# ---- the verdict --------------------------------------------------------------------------------
+[evaluate]
+warnings_exit = true            # exit code 1 when there are warnings and no fails
+drc_warning = "warn"            # KiCad DRC warnings as "warn" or "fail"

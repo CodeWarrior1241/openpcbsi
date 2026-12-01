@@ -89,12 +89,48 @@ def _gfx_width(g):
     return float(w or 0.0)
 
 
-def _copper_gfx(pcb, copper):
+def board_text_vars(text, board_path):
+    """The text variables KiCad resolves on a board: its title block, the project's text variables, the
+    project and file names (as EDA_TEXT::GetShownText does)."""
+    import json
+    import re
+    tv = {}
+    m = re.search(r"\(title_block(.*?)\n\t\)", text, re.S)
+    if m:
+        tb = m.group(1)
+        for key, var in (("title", "TITLE"), ("date", "ISSUE_DATE"), ("rev", "REVISION"), ("company", "COMPANY")):
+            mm = re.search(r"\(" + key + r'\s+"((?:[^"\\]|\\.)*)"\)', tb)
+            if mm:
+                tv[var] = mm.group(1)
+        for n, c in re.findall(r'\(comment\s+(\d+)\s+"((?:[^"\\]|\\.)*)"\)', tb):
+            tv[f"COMMENT{n}"] = c
+    stem = os.path.splitext(board_path)[0]
+    try:
+        tv.update({k: str(v) for k, v in (json.load(open(stem + ".kicad_pro")).get("text_variables") or {}).items()})
+    except (OSError, ValueError):
+        pass
+    tv.setdefault("PROJECTNAME", os.path.basename(stem))
+    tv.setdefault("FILENAME", os.path.basename(board_path))
+    return tv
+
+
+def _resolve(s, tv, depth=0):
+    """${NAME} replaced from `tv`, as KiCad shows the text; names it does not know stay as written."""
+    import re
+    if "${" not in s or depth > 5:
+        return s
+    out = re.sub(r"\$\{([^}]+)\}", lambda m: tv.get(m.group(1), tv.get(m.group(1).upper(), m.group(0))), s)
+    return out if out == s else _resolve(out, tv, depth + 1)
+
+
+def _copper_gfx(pcb, copper, silk=False, tvars=None):
     """Copper that is not a track, pad, via or zone: graphic shapes and text on copper layers, board and
     footprint level, as snapshot._copper_gfx describes (same fields). Text is KiCad's stroke font,
     stroke by stroke (kicad-monkey's renderer, checked against KiCad's polygons); text in an outline font
     is its render cache (KiCad's own polygons). Knockout text, and outline-font text with no render
-    cache, are refused (InputError): the review would otherwise not see that copper."""
+    cache, are refused (InputError): the review would otherwise not see that copper. With `silk`, the
+    layers are silkscreen: text items also carry the text, its height and stroke width, and knockout text
+    and text boxes are left out (counted in the last item's `unread`), as they are legend, not copper."""
     from kicad_monkey.kicad_stroke_font import get_renderer
     from ..snapshot import _arc_circle, _arc_points, InputError
     out = []
@@ -144,15 +180,24 @@ def _copper_gfx(pcb, copper):
             return None
         return it
 
-    def text(g, layer, src, t, fp_angle=0.0):
+    tvars = tvars or {}
+
+    def text(g, layer, src, t, fp_angle=0.0, fvars=None):
         eff = getattr(g, "effects", None)
         if getattr(g, "hide", False) or (eff is not None and getattr(eff, "hide", False)) or not str(getattr(g, "text", getattr(g, "value", "")) or ""):
             return None
         if getattr(g, "knockout", False):
+            if silk:
+                unread[0] += 1
+                return None
             raise InputError(f"{src} on {layer}: knockout text on a copper layer is not read by the file reader; "
                              f"run with OPENPCBSI_READER=pcbnew")
         font = getattr(eff, "font", None)
         it = {"layer": layer, "net": "", "src": src, "segs": [], "arcs": [], "polys": [], "exact": True}
+        if silk:
+            x_, y_ = t(g.at_x, g.at_y)
+            it.update(text=str(getattr(g, "text", None) or getattr(g, "value", "")), text_h=float(getattr(font, "size_y", 1.27) or 1.27),
+                      thickness=None, x=x_, y=y_)
         if font is not None and getattr(font, "face", None):
             rc = getattr(g, "render_cache", None)
             if not rc or not rc.polygons:
@@ -168,13 +213,43 @@ def _copper_gfx(pcb, copper):
         sx = float(getattr(font, "size_x", 1.27) or 1.27)
         sy = float(getattr(font, "size_y", 1.27) or 1.27)
         th = getattr(font, "effective_thickness", None) or getattr(font, "thickness", None) or sx / 8.0
+        th = min(float(th), 0.25 * min(sx, sy))     # KiCad clamps a text's pen to a quarter of its size (Clamp_Text_PenSize)
+        if silk:
+            it["thickness"] = float(th)
         just = [str(j).lower() for j in (getattr(eff, "justify", None) or [])]
         h = "left" if "left" in just else "right" if "right" in just else "center"
         v = "top" if "top" in just else "bottom" if "bottom" in just else "center"
         x, y = t(g.at_x, g.at_y)
-        pl = get_renderer().render_text_polylines(str(getattr(g, "text", None) or getattr(g, "value", "")), x, y, sx, sy,
-                                                  angle=float(g.at_angle or 0.0), h_align=h, v_align=v, mirror="mirror" in just,
-                                                  italic=bool(getattr(font, "italic", False)))
+        ang = float(g.at_angle or 0.0)
+        if h != "center":
+            # KiCad moves left- and right-justified stroke text inwards by its pen width / 1.52 (checked against
+            # pcbnew's glyph polygons for both justifications, two sizes, two pens and bold); a mirrored text
+            # runs the other way
+            off = float(th) / 1.52 * (1.0 if h == "left" else -1.0) * (-1.0 if "mirror" in just else 1.0)
+            x, y = x + off * math.cos(math.radians(ang)), y - off * math.sin(math.radians(ang))
+        shown = _resolve(str(getattr(g, "text", None) or getattr(g, "value", "")), dict(tvars, LAYER=layer, **(fvars or {})))
+        if silk:
+            it["text"] = shown
+        # several lines: KiCad's pitch is 1.61 x the text height; the block sits on the anchor by its first line
+        # (top), its middle (center) or its last line (bottom), each line drawn with the text's own alignment
+        lines = shown.rstrip("\n").split("\n")      # a trailing line break adds no line (KiCad)
+        n_ = len(lines)
+        pitch = 1.61 * sy
+        s0 = {"top": 0.0, "center": (n_ - 1) / 2.0, "bottom": float(n_ - 1)}[v]
+        dvx, dvy = math.sin(math.radians(ang)), math.cos(math.radians(ang))      # down the text, in KiCad's y-down frame
+        # top- and bottom-aligned text: KiCad places it lower by 0.0457 x height - 0.0515 x pen (top), higher
+        # by 0.1243 x height + 0.0515 x pen (bottom) than kicad-monkey's renderer (fitted on 12 sizes and
+        # pens against pcbnew's glyphs, to within 1 um)
+        dv = {"top": 0.0457 * sy - 0.0515 * float(th), "center": 0.0, "bottom": -(0.1243 * sy + 0.0515 * float(th))}[v]
+        x, y = x + dv * dvx, y + dv * dvy
+        pl = []
+        for k_, line in enumerate(lines):
+            if not line:
+                continue
+            o = (k_ - s0) * pitch
+            pl += get_renderer().render_text_polylines(line, x + o * dvx, y + o * dvy, sx, sy,
+                                                       angle=ang, h_align=h, v_align=v, mirror="mirror" in just,
+                                                       italic=bool(getattr(font, "italic", False)))
         for line in pl:
             if len(line) == 1:
                 it["segs"].append([line[0][0], line[0][1], line[0][0], line[0][1], float(th)])
@@ -183,6 +258,7 @@ def _copper_gfx(pcb, copper):
         return it
 
     ident = lambda x, y: (x, y)
+    unread = [0]
     for coll in ("gr_lines", "gr_arcs", "gr_circles", "gr_rects", "gr_polys", "gr_curves"):
         for g in getattr(pcb, coll, []) or []:
             if getattr(g, "layer", None) in copper:
@@ -196,23 +272,39 @@ def _copper_gfx(pcb, copper):
                 out.append(it)
     for g in getattr(pcb, "gr_text_boxes", []) or []:
         if getattr(g, "layer", None) in copper:
+            if silk:
+                unread[0] += 1
+                continue
             raise InputError(f"a text box on {g.layer}: not read by the file reader; run with OPENPCBSI_READER=pcbnew")
     for fp in pcb.footprints:
         tf = _xform(fp)
         ref = fp.get_property_value("Reference") or ""
+        lib = str(getattr(fp, "library_link", "") or "")
+        fvars = {str(q.name).upper(): str(q.value) for q in (fp.properties or []) if getattr(q, "name", None)}
+        fvars.update(REFERENCE=ref, VALUE=fp.get_property_value("Value") or "", FOOTPRINT_LIBRARY=lib.partition(":")[0],
+                     FOOTPRINT_NAME=lib.partition(":")[2])
         for g in fp.fp_lines + fp.fp_arcs + fp.fp_rects + fp.fp_circles + fp.fp_polys + list(getattr(fp, "fp_curves", []) or []):
             if getattr(g, "layer", None) in copper:
                 it = shape(g, g.layer, f"{ref} {type(g).__name__}", tf)
                 if it:
+                    if silk:
+                        it["ref"] = ref
                     out.append(it)
         for g in list(getattr(fp, "fp_texts", []) or []) + [q for q in (fp.properties or []) if getattr(q, "graphical", True)]:
             if getattr(g, "layer", None) in copper:
-                it = text(g, g.layer, f"{ref} {type(g).__name__}", tf)
+                it = text(g, g.layer, f"{ref} {type(g).__name__}", tf, fvars=fvars)
                 if it:
+                    if silk:
+                        it["ref"] = ref
                     out.append(it)
         for g in getattr(fp, "fp_text_boxes", []) or []:
             if getattr(g, "layer", None) in copper:
+                if silk:
+                    unread[0] += 1
+                    continue
                 raise InputError(f"{ref}: a text box on {g.layer}: not read by the file reader; run with OPENPCBSI_READER=pcbnew")
+    if silk and out:
+        out[-1]["unread"] = unread[0]
     return out
 
 
@@ -355,11 +447,23 @@ def extract(board_path, refill_dir=None):
                                              else board_prot["plugged"][1]]}})
     snap["vias"] = vias
     zones = []
+    TECH = {"F.Mask": "mask", "B.Mask": "mask", "F.Paste": "paste", "B.Paste": "paste"}
+    tech = {"mask": [], "paste": []}               # a zone on mask or paste layers (often a copper zone on several layers)
     for z in pcb.zones:
         if z.keepout is not None:
             outline = [[[(x, y) for x, y in poly.points]] for poly in (z.polygons or [])]
             zones.append({"rule_area": True, "name": z.name, "layers": [l for l in (z.layers or []) if l in copper], "outline": outline})
             continue
+        filled_tech = set()
+        for fpoly in z.filled_polygons or []:
+            if fpoly.layer in TECH and len(fpoly.points) >= 3:
+                filled_tech.add(fpoly.layer)
+                tech[TECH[fpoly.layer]].append({"layer": fpoly.layer, "src": "zone",
+                                                "polys": [[[(round(x, 6), round(y, 6)) for x, y in fpoly.points]]]})
+        for l in [l for l in (z.layers or []) if l in TECH and l not in filled_tech]:
+            outline = [[[(round(x, 6), round(y, 6)) for x, y in poly.points]] for poly in (z.polygons or []) if len(poly.points) >= 3]
+            if outline:
+                tech[TECH[l]].append({"layer": l, "src": "zone", "polys": outline})
         for fpoly in z.filled_polygons or []:
             if fpoly.layer not in copper or len(fpoly.points) < 3:
                 continue
@@ -367,7 +471,7 @@ def extract(board_path, refill_dir=None):
                           "teardrop": "teardrop" in str(getattr(z, "_raw_sexp", "")),
                           "polys": [[[(round(x, 6), round(y, 6)) for x, y in fpoly.points]]]})
     snap["zones"] = zones
-    fps, pads, mask_shapes = [], [], []
+    fps, pads, mask_shapes, paste_shapes = [], [], list(tech["mask"]), list(tech["paste"])
     board_mask = float(pcb.pad_to_mask_clearance or 0.0)
     board_paste = float(getattr(pcb, "pad_to_paste_clearance", 0.0) or 0.0)
     board_ratio = float(getattr(pcb, "pad_to_paste_clearance_ratio", 0.0) or 0.0)
@@ -390,12 +494,6 @@ def extract(board_path, refill_dir=None):
             hull = geometry.MultiPoint(pts).convex_hull
             if hull.geom_type == "Polygon":
                 body = [[round(x, 5), round(y, 5)] for x, y in list(hull.exterior.coords)[:-1]]
-        for g in fp.fp_lines + fp.fp_arcs + fp.fp_rects + fp.fp_circles + fp.fp_polys:      # graphics on the mask layers
-            if getattr(g, "layer", None) in ("F.Mask", "B.Mask"):
-                w = float(getattr(getattr(g, "stroke", None), "width", 0.0) or 0.0)
-                for ch in _graphic_chains([g], tf):
-                    gg = geometry.Polygon(ch).buffer(w / 2) if (_filled(g) and len(ch) >= 4) else geometry.LineString(ch).buffer(max(w, 1e-6) / 2)
-                    mask_shapes.append({"layer": g.layer, "polys": shapes.rings(gg)})
         fpads = []
         for p in fp.pads:
             kind = {"thru_hole": "pth", "smd": "smd", "connect": "conn", "np_thru_hole": "npth"}.get(_enum(p.pad_type), "other")
@@ -433,7 +531,7 @@ def extract(board_path, refill_dir=None):
                     gl = shapes.to_board(shapes.pad_local(q["shape"], q["sx"], q["sy"], q["rratio"], q["chamfer"], q["corners"], q["delta"],
                                                           q["anchor"], q["prims"]), px, py, rot)
                     g_of[ln] = gl
-                    chm = bool(q["chamfer"] > 0 and q["corners"])
+                    chm = bool(q["corners"])
                     stack.setdefault("layer_poly", {})[ln] = shapes.rings(gl)
                     stack.setdefault("layer_core", {})[ln] = None if q["shape"] == "custom" else padgeom.core(
                         "roundrect" if (q["shape"] == "roundrect" or chm) else q["shape"], q["sx"], q["sy"], px, py, rot,
@@ -473,7 +571,7 @@ def extract(board_path, refill_dir=None):
             dy_ = dx_
             if kind in ("pth", "npth") and getattr(p, "drill_oval", False):
                 dx_, dy_ = float(p.drill_width or dx_), float(p.drill_height or dx_)
-            chamfered = bool((p.chamfer_ratio or 0.0) > 0 and corners)
+            chamfered = bool(corners)                     # listed corners are chamfered, not rounded (even at ratio 0)
             core = None if custom else padgeom.core("roundrect" if (shp == "roundrect" or chamfered) else shp, p.size_x, p.size_y, px, py, rot,
                                                     max(0.0, min(p.roundrect_rratio or 0.0, 0.5)) * min(p.size_x, p.size_y) if shp == "roundrect" else 0.0,
                                                     (p.rect_delta_x or 0.0, p.rect_delta_y or 0.0), chamfered)
@@ -493,13 +591,45 @@ def extract(board_path, refill_dir=None):
                     "dnp": "dnp" in attrs or _dnp_field(fields), "fields": fields, "courtyard": crt, "smd": "smd" in attrs,
                     "placed": not ({"exclude_from_pos_files", "board_only"} & attrs), "in_pos": "exclude_from_pos_files" not in attrs,
                     "in_bom": "exclude_from_bom" not in attrs, "board_only": "board_only" in attrs, "bbox": bb, "body": body})
-    for g in pcb.top_level_outline_items("F.Mask") + pcb.top_level_outline_items("B.Mask") if hasattr(pcb, "top_level_outline_items") else []:
-        w = float(getattr(getattr(g, "stroke", None), "width", 0.0) or 0.0)
-        for ch in _graphic_chains([g]):
-            gg = geometry.Polygon(ch).buffer(w / 2) if (_filled(g) and len(ch) >= 4) else geometry.LineString(ch).buffer(max(w, 1e-6) / 2)
-            mask_shapes.append({"layer": g.layer, "polys": shapes.rings(gg)})
+    # graphics and text on the mask and paste layers (board and footprint level), read as copper graphics are
+    tvars = board_text_vars(text, board_path)
+    for it in _copper_gfx(pcb, list(TECH), silk=True, tvars=tvars):
+        parts = [(geometry.LineString([(x1, y1), (x2, y2)]) if (x1, y1) != (x2, y2) else geometry.Point(x1, y1)).buffer(max(w, 1e-6) / 2, quad_segs=16)
+                 for x1, y1, x2, y2, w, *_ in it["segs"] + it["arcs"]]
+        parts += [geometry.Polygon(pl[0], pl[1:]).buffer(0) for pl in it["polys"] if len(pl[0]) >= 3]
+        if parts:
+            gg = ops.unary_union(parts)
+            (mask_shapes if TECH[it["layer"]] == "mask" else paste_shapes).append({"layer": it["layer"], "polys": shapes.rings(gg)})
+    # a via whose unused layers KiCad removes keeps its pad on a layer where a pad of its own net overlaps the
+    # via's pad there (KiCad's connectivity counts the overlap; kicad-monkey's resolver looks at the hole only)
+    from scipy.spatial import cKDTree
+    pc = [p for p in pads if p["kind"] in ("pth", "smd", "conn") and p.get("net")]
+    if pc and vias:
+        tree = cKDTree([(p["x"], p["y"]) for p in pc])
+        reach = max(max(p["sx"], p["sy"]) for p in pc) / 2
+        for v in vias:
+            span = copper[copper.index(v["span"][0]):copper.index(v["span"][1]) + 1] if v["span"][0] in copper and v["span"][1] in copper else copper
+            off = [l for l in span if l not in v["flashed"]]
+            if not off or not v["net"]:
+                continue
+            pt = geometry.Point(v["x"], v["y"])
+            for k in tree.query_ball_point((v["x"], v["y"]), v["d"] / 2 + reach):
+                p = pc[k]
+                if p["net"] != v["net"]:
+                    continue
+                for l in [l for l in off if l in p["layers"]]:
+                    rings_ = (p.get("layer_poly") or {}).get(l) or p["poly"]
+                    for poly in rings_:
+                        if len(poly[0]) >= 3 and geometry.Polygon(poly[0], poly[1:]).distance(pt) < v["d"] / 2 - 1e-6:
+                            v["flashed"].append(l)
+                            off.remove(l)
+                            break
+            v["flashed"] = [l for l in copper if l in v["flashed"]]
     snap["footprints"] = fps
     snap["pads"] = pads
     snap["mask_shapes"] = mask_shapes
-    snap["copper_gfx"] = _copper_gfx(pcb, copper)
+    snap["paste_shapes"] = paste_shapes
+    snap["copper_gfx"] = _copper_gfx(pcb, copper, tvars=tvars)
+    snap["silk"] = [dict(it, layer="F.SilkS" if it["layer"].startswith("F.") else "B.SilkS")
+                    for it in _copper_gfx(pcb, ["F.SilkS", "B.SilkS", "F.Silkscreen", "B.Silkscreen"], silk=True, tvars=tvars)]
     return snap

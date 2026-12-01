@@ -36,7 +36,8 @@ def _area(polys):
     return tot
 
 
-ALL = ("nets", "tracks", "vias", "zones", "footprints", "pads", "pad_polys", "mask", "paste", "outline", "stackup", "flash", "core", "protect", "gfx")
+ALL = ("nets", "tracks", "vias", "zones", "footprints", "pads", "pad_polys", "mask", "paste", "outline", "stackup", "flash", "core", "protect", "gfx",
+       "silk", "shapes")
 # exact shapes (pad cores) come from the same numbers in both readers: they must agree to 10 nm
 CORE_TOL = 1e-5
 
@@ -153,6 +154,18 @@ def differences(a, b, fields=None, limit=12):
             pa[key(p)].append(p)
         for p in b["pads"]:
             pb[key(p)].append(p)
+        # a pad whose position lies on a rounding boundary can fall into the next 0.1 um cell in the other
+        # reading (a turned footprint's floating point): match it to the neighbouring cell
+        for k in [k for k in pb if k not in pa]:
+            for dx in (-1e-4, 0.0, 1e-4):
+                for dy in (-1e-4, 0.0, 1e-4):
+                    n = (k[0], k[1], round(k[2] + dx, 4), round(k[3] + dy, 4))
+                    if n != k and n in pa and len(pa[n]) > len(pb.get(n, [])):
+                        pb[n].extend(pb.pop(k))
+                        break
+                else:
+                    continue
+                break
         counts["pads"] = (len(a["pads"]), len(b["pads"]))
         for k in set(pa) | set(pb):
             if len(pa.get(k, [])) != len(pb.get(k, [])):
@@ -237,6 +250,76 @@ def differences(a, b, fields=None, limit=12):
                 tol = max(1e-3, AREA_REL * max(A.area, B.area), max(A.length, B.length) * MASK_GROW)
                 if A.symmetric_difference(B).area > tol:
                     add(f"copper graphics on {ln}: {A.area:.4f} against {B.area:.4f} mm2 ({A.symmetric_difference(B).area:.4f} mm2 differ)")
+        except ImportError:
+            pass
+    if "shapes" in want and ("mask_shapes" in a or "paste_shapes" in a):
+        # openings and paste beyond the pads: graphics and zones on the mask and paste layers, per layer
+        try:
+            from . import use
+            use()
+            from shapely import geometry, ops
+
+            def layer_union(items, ln):
+                parts = [geometry.Polygon(pl[0], pl[1:]).buffer(0) for s_ in items if s_["layer"] == ln for pl in s_["polys"] if len(pl[0]) >= 3]
+                return ops.unary_union(parts) if parts else None
+            for key in ("mask_shapes", "paste_shapes"):
+                if key not in a or key not in b:
+                    continue
+                for ln in sorted({s_["layer"] for s_ in a[key] + b[key]}):
+                    A, B = layer_union(a[key], ln), layer_union(b[key], ln)
+                    compared[key.replace("_", " ")] += 1
+                    if A is None or B is None:
+                        add(f"{key.replace('_', ' ')} on {ln} only in {'the first' if B is None else 'the second'} reading")
+                        continue
+                    # KiCad's polygons of arcs lie up to 2 um off the true curve
+                    tol = max(1e-3, AREA_REL * max(A.area, B.area), max(A.length, B.length) * MASK_GROW)
+                    if A.symmetric_difference(B).area > tol:
+                        add(f"{key.replace('_', ' ')} on {ln}: {A.area:.4f} against {B.area:.4f} mm2 ({A.symmetric_difference(B).area:.4f} mm2 differ)")
+        except ImportError:
+            pass
+    if "silk" in want and "silk" in a and "silk" in b:
+        # the silkscreen: graphics per layer as areas (strokes as capsules), text as (layer, part, height,
+        # stroke width), since the readers draw text differently (KiCad's polygons, a stroke font). Knockout
+        # text and text boxes, which the file reader leaves out, are counted, not compared.
+        skip = lambda g: g.get("knockout") or g.get("textbox")
+        ta = sorted((g["layer"], g.get("ref") or "", round(g.get("text_h") or 0, 3), round(g.get("thickness") or 0, 3))
+                    for g in a["silk"] if g.get("text") is not None and not skip(g))
+        tb = sorted((g["layer"], g.get("ref") or "", round(g.get("text_h") or 0, 3), round(g.get("thickness") or 0, 3))
+                    for g in b["silk"] if g.get("text") is not None and not skip(g))
+        counts["silk texts"] = (len(ta), len(tb))
+        counts["silk texts not read by the file reader"] = (sum(1 for g in a["silk"] if skip(g)), sum(1 for g in b["silk"] if skip(g)))
+        compared["silk texts"] += len(ta)
+        if ta != tb:
+            from collections import Counter
+            ca, cb = Counter(ta), Counter(tb)
+            only = list((ca - cb).elements())[:3] + list((cb - ca).elements())[:3]
+            add(f"silkscreen text: {len(ta)} against {len(tb)} items; differing (layer, part, height, width): {only}")
+        try:
+            from . import use
+            use()
+            from shapely import geometry, ops
+
+            def silk_geo(snap):
+                out = {}
+                for g in snap["silk"]:
+                    if g.get("text") is not None:
+                        continue
+                    parts = [(geometry.LineString([(x1, y1), (x2, y2)]) if (x1, y1) != (x2, y2) else geometry.Point(x1, y1)).buffer(max(w, 1e-4) / 2, quad_segs=16)
+                             for x1, y1, x2, y2, w, *_ in g["segs"] + g["arcs"]]
+                    parts += [geometry.Polygon(pl[0], pl[1:]).buffer(0) for pl in g["polys"] if len(pl[0]) >= 3]
+                    if parts:
+                        out.setdefault(g["layer"], []).extend(parts)
+                return {k: ops.unary_union(v) for k, v in out.items()}
+            sa, sb = silk_geo(a), silk_geo(b)
+            for ln in set(sa) | set(sb):
+                A, B = sa.get(ln), sb.get(ln)
+                compared["silk graphics"] += 1
+                if A is None or B is None:
+                    add(f"silkscreen graphics on {ln} only in {'the first' if B is None else 'the second'} reading")
+                    continue
+                tol = max(1e-3, AREA_REL * max(A.area, B.area), max(A.length, B.length) * MASK_GROW)
+                if A.symmetric_difference(B).area > tol:
+                    add(f"silkscreen graphics on {ln}: {A.area:.4f} against {B.area:.4f} mm2 ({A.symmetric_difference(B).area:.4f} mm2 differ)")
         except ImportError:
             pass
     if "outline" in want:

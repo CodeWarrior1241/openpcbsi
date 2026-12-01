@@ -500,10 +500,11 @@ def _tk(k):
 def to_toml(cfg, notes, board_path):
     """The detected config as a TOML file to review: every assumption is commented."""
     L = [f"# openpcbsi board config drafted by `python3 -m openpcbsi init` from",
-         f"#   {os.path.basename(board_path)}   (file name only: a config in boards/ is shipped, #63)",
+         f"#   {os.path.basename(board_path)}",
          "# Everything below was detected from the board (detect.py). Review it before trusting a",
          "# result: edge rates, rail currents, tolerances and ripple targets are not on the board.",
-         "# The pilot's boards/au7p-fmc.toml shows every section with comments.", ""]
+         "# openpcbsi's docs/config-reference.toml shows every section with comments. Every openpcbsi",
+         "# command uses this file (<board>.openpcbsi.toml beside the board) when no -c is given.", ""]
     L += ["# Assumed:"] + [f"#   {a}" for a in notes["assumptions"]]
     L += ["# Left out (add by hand where needed):"] + [f"#   {a}" for a in notes["left_out"]] + [""]
     L += ["[board]", f"reference_nets = {_tv(cfg['board']['reference_nets'])}", ""]
@@ -536,7 +537,7 @@ def to_toml(cfg, notes, board_path):
         L.append("# ripple_pct = 3.0   # PDN target: V * ripple_pct / step_a")
         L.append("# step_a = 0.5")
         L.append("")
-    L += ["[engines]", 'dc = "openpcbsi"     # "kipi" needs [kipi] and [kipi.input] (see boards/au7p-fmc.toml)',
+    L += ["[engines]", 'dc = "openpcbsi"     # "kipi" needs [kipi] and [kipi.input] (see docs/config-reference.toml)',
           'pdn = "openpcbsi"', "cross_check = false", "",
           "[crosstalk]", f"classes = {_tv(cfg['crosstalk']['classes'])}", "",
           "[evaluate]", "warnings_exit = true      # exit code 1 when there are warnings and no fails",

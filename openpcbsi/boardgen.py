@@ -32,7 +32,8 @@ OUTER_CU, INNER_CU, MASK = 0.035, 0.0175, (0.025, 3.8)
 
 LAYER = {"F.Cu": pcbnew.F_Cu, "B.Cu": pcbnew.B_Cu, "In1.Cu": pcbnew.In1_Cu, "In2.Cu": pcbnew.In2_Cu,
          "In3.Cu": pcbnew.In3_Cu, "In4.Cu": pcbnew.In4_Cu, "In5.Cu": pcbnew.In5_Cu, "In6.Cu": pcbnew.In6_Cu,
-         "Edge.Cuts": pcbnew.Edge_Cuts, "F.CrtYd": pcbnew.F_CrtYd, "B.CrtYd": pcbnew.B_CrtYd}
+         "Edge.Cuts": pcbnew.Edge_Cuts, "F.CrtYd": pcbnew.F_CrtYd, "B.CrtYd": pcbnew.B_CrtYd,
+         "F.SilkS": pcbnew.F_SilkS, "B.SilkS": pcbnew.B_SilkS, "F.Fab": pcbnew.F_Fab, "B.Fab": pcbnew.B_Fab}
 
 
 def V(x, y):
@@ -173,14 +174,20 @@ class Board:
         self.b.Add(v)
         return v
 
-    def zone(self, layer, poly, net, priority=0, clearance=0.2):
+    def zone(self, layer, poly, net, priority=0, clearance=0.2, connect="full", spoke=0.3, gap=0.4):
+        """`connect` = "full" (pads joined solid) or "thermal" (spokes `spoke` mm wide across a `gap` mm relief)."""
         z = pcbnew.ZONE(self.b)
         z.SetLayer(LAYER[layer])
         z.SetNet(self.net(net) if isinstance(net, str) else net)
         z.SetAssignedPriority(priority)
         z.SetLocalClearance(MM(clearance))
         z.SetMinThickness(MM(0.1))
-        z.SetPadConnection(pcbnew.ZONE_CONNECTION_FULL)
+        if connect == "thermal":
+            z.SetPadConnection(pcbnew.ZONE_CONNECTION_THERMAL)
+            z.SetThermalReliefGap(MM(gap))
+            z.SetThermalReliefSpokeWidth(MM(spoke))
+        else:
+            z.SetPadConnection(pcbnew.ZONE_CONNECTION_FULL)
         o = z.Outline()
         o.NewOutline()
         for x, y in poly:
@@ -188,10 +195,10 @@ class Board:
         self.b.Add(z)
         return z
 
-    def plane(self, layer, net, margin=0.5, priority=0):
+    def plane(self, layer, net, margin=0.5, priority=0, connect="full"):
         w, h = self.size
         return self.zone(layer, [(margin, margin), (w - margin, margin), (w - margin, h - margin), (margin, h - margin)],
-                         net, priority)
+                         net, priority, connect=connect)
 
     def slot(self, layer, x0, y0, x1, y1):
         """A rule area that keeps zone fill out: a gap in the plane of `layer`."""
@@ -226,14 +233,15 @@ class Board:
                     side="F" if layer == "F.Cu" else "B")
         return name + "_P", name + "_N"
 
-    def footprint(self, ref, value, x, y, pads, fields=None, courtyard=None, side="F", fpid=None, fab=None, model=None):
+    def footprint(self, ref, value, x, y, pads, fields=None, courtyard=None, side="F", fpid=None, fab=None, model=None, ref_at=None):
         """pads: list of dicts {num, net, dx, dy, sx, sy, kind: smd|pth, drill, drill_y (an oblong hole), shape: rect|circle|custom, pintype,
         func, mask, prims, only, paste_margin}. `mask` (mm) opens the solder mask and the paste over an SMD pad,
         grown by that margin. A custom pad has an anchor of sx x sy and `prims`, rectangles (x0, y0, x1, y1)
         relative to the pad centre, that make its real copper. `only` = "paste" or "mask" makes a pad that
         exists on that technical layer alone (no copper), as land patterns with separate paste apertures
         have. `paste_margin` (mm) sets the pad's paste margin.
-        `fpid` is 'Library:Name' (the manufacturing checks read the package from the name)."""
+        `fpid` is 'Library:Name' (the manufacturing checks read the package from the name). `ref_at` (dx, dy)
+        moves the reference text on the silkscreen; "hide" hides it (by default it sits at the footprint's origin)."""
         fp = pcbnew.FOOTPRINT(self.b)
         fp.SetReference(ref)
         fp.SetValue(value)
@@ -342,15 +350,22 @@ class Board:
                 s.SetEnd(V(x + c, y + d_))
                 s.SetWidth(MM(0.05))
                 fp.Add(s)
+        if ref_at == "hide":
+            fp.Reference().SetVisible(False)
+        elif ref_at is not None:
+            fp.Reference().SetPosition(V(x + ref_at[0], y + ref_at[1]))
         self.b.Add(fp)
         return fp
 
-    def two_pin(self, ref, value, x, y, net1, net2, pitch=1.0, pad=(0.6, 0.6), fields=None, fpid=None, mask=None):
-        """An 0402/0603-like part along x with pads at x -/+ pitch/2."""
+    def two_pin(self, ref, value, x, y, net1, net2, pitch=1.0, pad=(0.6, 0.6), fields=None, fpid=None, mask=None, ref_at=None, vertical=False):
+        """An 0402/0603-like part along x (along y when `vertical`) with pads at -/+ pitch/2."""
+        a, b_ = ((0, -pitch / 2), (0, pitch / 2)) if vertical else ((-pitch / 2, 0), (pitch / 2, 0))
+        sx, sy = (pad[1], pad[0]) if vertical else pad
+        cy = (-0.5, -pitch / 2 - 0.5, 0.5, pitch / 2 + 0.5) if vertical else (-pitch / 2 - 0.5, -0.5, pitch / 2 + 0.5, 0.5)
         return self.footprint(ref, value, x, y, [
-            {"num": 1, "net": net1, "dx": -pitch / 2, "dy": 0, "sx": pad[0], "sy": pad[1], "mask": mask},
-            {"num": 2, "net": net2, "dx": pitch / 2, "dy": 0, "sx": pad[0], "sy": pad[1], "mask": mask}],
-            fields=fields, courtyard=(-pitch / 2 - 0.5, -0.5, pitch / 2 + 0.5, 0.5), fpid=fpid)
+            {"num": 1, "net": net1, "dx": a[0], "dy": a[1], "sx": sx, "sy": sy, "mask": mask},
+            {"num": 2, "net": net2, "dx": b_[0], "dy": b_[1], "sx": sx, "sy": sy, "mask": mask}],
+            fields=fields, courtyard=cy, fpid=fpid, ref_at=ref_at)
 
     # ---- project files ------------------------------------------------------------------------
     def netclass(self, name, patterns, **settings):

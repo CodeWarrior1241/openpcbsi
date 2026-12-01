@@ -469,6 +469,8 @@ def reader_board(out, name="reader"):
         {"num": 3, "net": "E", "dx": 5, "dy": 0, "sx": 1.0, "sy": 0.8, "shape": "trapezoid", "delta": (0.2, 0.0), "rot": 15, "mask": 0.05},
         {"num": 4, "net": "F", "dx": 7.5, "dy": 0, "sx": 1.0, "sy": 1.0, "shape": "chamfered_rect", "rratio": 0.0, "chamfer": (0.2, 1 | 4),
          "mask": 0.05},
+        {"num": 9, "net": "F2", "dx": 7.5, "dy": 2.0, "sx": 0.5, "sy": 0.5, "shape": "chamfered_rect", "rratio": 0.5, "chamfer": (0.0, 1 | 4), "mask": 0.0},   # a net tie's pad: listed corners square, the rest round
+        {"num": 10, "net": "F3", "dx": 9.0, "dy": 2.0, "sx": 0.8, "sy": 0.6, "shape": "chamfered_rect", "rratio": 0.25, "chamfer": (0.2, 2), "mask": 0.0, "rot": 30},
         {"num": 5, "net": "G", "dx": 10, "dy": 0, "sx": 0.9, "shape": "circle", "mask": 0.05},
         {"num": 6, "net": "H", "dx": 12.5, "dy": 0, "sx": 0.2, "sy": 0.2, "shape": "custom", "prims": [(-0.5, -0.3, 0.5, 0.3), (-0.1, -0.7, 0.1, 0.7)],
          "mask": 0.0},
@@ -485,6 +487,22 @@ def reader_board(out, name="reader"):
     b.graphic_line("F.Cu", 30, 3, 36, 4, 0.2)
     b.text("F.Cu", "OPENPCBSI 1.0", 20, 17.5, size=1.0, thickness=0.15, angle=30)
     b.text("B.Cu", "REV C", 30, 9, size=1.2, thickness=0.2)
+    # justified text: KiCad moves left- and right-justified stroke text inwards by its pen width / 1.52
+    import pcbnew
+    for k, (just, ang, bold) in enumerate((("left", 0, False), ("right", 90, True))):
+        t = b.text("F.Cu", "Rev 1.0.1", 6 + 8 * k, 3.5, size=0.7, thickness=0.15, angle=ang)
+        t.SetHorizJustify(pcbnew.GR_TEXT_H_ALIGN_LEFT if just == "left" else pcbnew.GR_TEXT_H_ALIGN_RIGHT)
+        t.SetBold(bold)
+    tm = b.text("B.Cu", "MIRROR", 30, 15, size=0.8, thickness=0.15)
+    tm.SetHorizJustify(pcbnew.GR_TEXT_H_ALIGN_LEFT)
+    tm.SetMirrored(True)
+    # two lines, top- and bottom-aligned (KiCad's line pitch is 1.61 x the height); a title-block variable
+    for k, vj in enumerate((pcbnew.GR_TEXT_V_ALIGN_TOP, pcbnew.GR_TEXT_V_ALIGN_BOTTOM)):
+        t2 = b.text("F.Cu", "Board\nRev. ${REVISION}", 22 + 8 * k, 3.0, size=0.6, thickness=0.12)
+        t2.SetVertJustify(vj)
+    tb = b.b.GetTitleBlock()
+    tb.SetRevision("1.3.4")
+    b.b.SetTitleBlock(tb)
     return b.save()
 
 
@@ -550,4 +568,91 @@ def spacing_board(out, name="spacing"):
     for x, gap, tag in ((10, 0.04, ""), (20, 0.2, "_ok")):
         b.text("B.Cu", "I", x, 15, size=1.0, thickness=0.15)
         b.track("B.Cu", [(x + 0.075 + gap + w / 2, 13), (x + 0.075 + gap + w / 2, 17)], w, f"E{tag}")
+    return b.save()
+
+
+# ---- the service, hole, silkscreen, edge, thermal-relief and assembler-table checks (#72-#78) -------------
+
+def service_board(out, name="service"):
+    """A 6-layer board 10 x 10 mm (below Sierra's Web PCB minimum of 12.7 mm), a blind via F.Cu-In1.Cu, and
+    21 through-hole parts (the Web PCB assembles at most 20)."""
+    b = Board(_p(out, name), layers=6, size=(10, 10))
+    b.plane("In2.Cu", "GND")
+    b.via(1.5, 1.5, "SIG", drill=0.2, size=0.45, kind="blind", top="F.Cu", bottom="In1.Cu")
+    for k in range(21):
+        x, y = 2.5 + 1.3 * (k % 6), 3.0 + 1.6 * (k // 6)
+        b.footprint(f"R{k + 1}", "1k", x, y, [{"num": 1, "net": f"N{k}", "dx": 0, "dy": 0, "sx": 0.8, "kind": "pth", "drill": 0.4}],
+                    fpid="Resistor_THT:R_test", ref_at="hide")
+    return b.save()
+
+
+def holes_board(out, name="holes", planted=True):
+    """Hole rules: a via whose wall is 0.13 mm from the board edge; a via back-drilled from the bottom up to In1.Cu with a
+    track of another net on In2.Cu whose edge is 0.42 mm from the via's centre (0.27 mm from the hole wall, 0.17 mm from a
+    0.5 mm back drill); a 0.2 mm via through a 2.3 mm board (aspect ratio 11.5); a 0.155 mm microvia F.Cu-In1.Cu through
+    0.12 mm of dielectric (0.77:1). Clean: all moved or opened out."""
+    st = [("dielectric 1", "prepreg", 0.12, 4.2, 0.02), ("dielectric 2", "core", 1.95, 4.5, 0.02),
+          ("dielectric 3", "prepreg", 0.12, 4.2, 0.02)]
+    b = Board(_p(out, name), layers=4, size=(40, 20), stackup=st)
+    p = planted
+    # a via whose wall is 0.13 mm from the left edge (its pad's copper too close to the edge as well)
+    b.via(0.28 if p else 1.5, 10, "A", drill=0.3, size=0.51)
+    b.via(10, 10, "BD", drill=0.3, size=0.55, backdrill_bottom="In1.Cu")
+    w = 0.15
+    e = 0.42 if p else 0.6
+    b.track("In2.Cu", [(9, 10 + e + w / 2), (11, 10 + e + w / 2)], w, "OTHER")
+    b.via(20, 10, "AR", drill=0.2 if p else 0.25, size=0.5)
+    b.via(30, 10, "MV", drill=0.155 if p else 0.2, size=0.45, kind="micro", top="F.Cu", bottom="In1.Cu")
+    return b.save()
+
+
+def silk_board(out, name="silk", planted=True):
+    """Silkscreen: a 0.1 mm line; text 0.5 mm high; a line 0.05 mm from a pad's mask opening; a line across a via's hole.
+    Clean: 0.2 mm lines, 1.2 mm text, all away from pads and holes."""
+    b = Board(_p(out, name), layers=4, size=(40, 20))
+    b.plane("In1.Cu", "GND")
+    b.plane("In2.Cu", "GND")
+    p = planted
+    b.footprint("U1", "PAD", 20, 10, [{"num": 1, "net": "S1", "dx": 0, "dy": 0, "sx": 1.0, "sy": 1.0, "mask": 0.05}], ref_at="hide")
+    b.graphic_line("F.SilkS", 3, 3, 10, 3, 0.1 if p else 0.2)
+    b.text("F.SilkS", "TXT", 6, 15, size=0.5 if p else 1.2, thickness=0.15 if p else 0.2)
+    gap = 0.05 if p else 0.5
+    b.graphic_line("F.SilkS", 20.55 + gap + 0.1, 8, 20.55 + gap + 0.1, 12, 0.2)
+    b.via(32, 10, "V1", drill=0.3, size=0.6)
+    b.graphic_line("F.SilkS", 30, 10 if p else 13, 34, 10 if p else 13, 0.2)
+    return b.save()
+
+
+def edge_board(out, name="edge", planted=True):
+    """Parts and fiducials near the board edge: an 0603 whose body is 1.0 mm from the edge (0.4 mm in its pads); a 1 mm
+    fiducial with a 1 mm mask opening, 2.0 mm from the edge. Two vertical pin headers 1.5 mm apart; an SMD pad 0.1 mm
+    from a via's hole wall. Clean: all moved away."""
+    b = Board(_p(out, name), layers=4, size=(40, 20))
+    b.plane("In1.Cu", "GND")
+    b.plane("In2.Cu", "GND")
+    p = planted
+    y = 1.0 + 0.4 if p else 6.0
+    b.footprint("C1", "1u", 10, y, [{"num": 1, "net": "E1", "dx": 0, "dy": -0.75, "sx": 0.9, "sy": 0.8, "mask": 0.0},
+                                    {"num": 2, "net": "E2", "dx": 0, "dy": 0.75, "sx": 0.9, "sy": 0.8, "mask": 0.0}],
+                fpid="Capacitor_SMD:C_0603_1608Metric", fab=(-0.4, -0.4, 0.4, 0.8 + 0.4), courtyard=(-0.7, -1.4, 0.7, 1.4), ref_at="hide")
+    fy = 2.0 + 0.5 if p else 6.0
+    b.footprint("FID1", "Fiducial", 20, fy, [{"num": 1, "net": "", "dx": 0, "dy": 0, "sx": 1.0, "shape": "circle",
+                                              "mask": 0.0 if p else 0.5}], fpid="Fiducial:Fiducial_1mm", ref_at="hide")
+    hx = 1.27
+    for k, x0 in enumerate((28.0, 28.0 + 2.54 + 1.5 + 0.0 if p else 28.0 + 2.54 + 4.0)):
+        b.footprint(f"J{k + 1}", "HDR", x0, 12, [{"num": n + 1, "net": f"H{k}{n}", "dx": 0, "dy": n * 2.54, "sx": 1.7, "kind": "pth", "drill": 1.0}
+                                                 for n in range(2)], fpid="Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
+                    fab=(-hx, -hx, hx, 2.54 + hx), courtyard=(-1.8, -1.8, 1.8, 4.3), ref_at="hide")
+    b.footprint("U1", "PAD", 20, 14, [{"num": 1, "net": "P1", "dx": 0, "dy": 0, "sx": 1.0, "sy": 1.0, "mask": 0.0}], ref_at="hide")
+    b.via(20 + 0.5 + 0.1 + 0.15 if p else 20 + 0.5 + 0.6 + 0.15, 14, "VV", drill=0.3, size=0.45)
+    return b.save()
+
+
+def thermal_board(out, name="thermal_relief"):
+    """A through-hole pad (1.8 mm, 1.0 mm drill) on GND joined to In1.Cu by thermal spokes and to In2.Cu solid."""
+    b = Board(_p(out, name), layers=4, size=(30, 20))
+    b.plane("In1.Cu", "GND", connect="thermal")
+    b.plane("In2.Cu", "GND", connect="full")
+    b.footprint("J1", "PIN", 15, 10, [{"num": 1, "net": "GND", "dx": 0, "dy": 0, "sx": 1.8, "kind": "pth", "drill": 1.0, "shape": "circle"}],
+                fpid="Connector_Pin:Pin_1", ref_at="hide")
     return b.save()

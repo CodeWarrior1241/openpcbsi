@@ -64,7 +64,7 @@ KiPI's board snapshots are cached in `../cache/kipi/` by the board's SHA-256.
    `kipi.ac.solver.sweep.solve_ac`, `kipi.sources.kicad_pcb.source.KiCadFileSource`,
    `kipi.core.model.snapshot_io`, `kipi.dc.pi.model.PISetup`, and the result dataclasses'
    field names.
-5. Run `python3 -m openpcbsi check <pilot board> -c boards/au7p-fmc.toml --checks dc,pdn`
+5. Run `python3 -m openpcbsi check <pilot board> --checks dc,pdn` (its config, `au7p-fmc.openpcbsi.toml`, sits beside it)
    and compare the cross-check table with the previous run.
 
 ### Viewing a setup in KiPI's GUI

@@ -37,11 +37,22 @@ def rect(w, h):
 
 
 def roundrect(w, h, rratio=0.0, chamfer=0.0, corners=()):
-    """KiCad's rounded rectangle (radius = ratio x the smaller side), with chamfered corners cut off."""
-    geometry, _, _ = _sh()
+    """KiCad's rounded rectangle (radius = ratio x the smaller side), with chamfered corners. As KiCad builds
+    it, corner by corner: a corner listed in `corners` is chamfered (left square when the chamfer is 0), and
+    only the corners not listed are rounded."""
+    geometry, _, ops = _sh()
     r = max(0.0, min(rratio, 0.5)) * min(w, h)
     if r > 1e-9:
         g = geometry.box(-w / 2 + r, -h / 2 + r, w / 2 - r, h / 2 - r).buffer(r, quad_segs=_qs(r))
+        if corners:
+            sq = rect(w, h)
+            parts = []
+            for qx in (-1, 1):
+                for qy in (-1, 1):
+                    quad = geometry.box(min(0, qx * w), min(0, qy * h), max(0, qx * w), max(0, qy * h))
+                    name = ("top" if qy < 0 else "bottom") + "_" + ("left" if qx < 0 else "right")
+                    parts.append((sq if name in corners else g).intersection(quad))
+            g = ops.unary_union(parts)
     else:
         g = rect(w, h)
     c = max(0.0, min(chamfer, 0.5)) * min(w, h)

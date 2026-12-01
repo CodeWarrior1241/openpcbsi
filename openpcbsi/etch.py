@@ -342,6 +342,10 @@ def run(ctx, fabr, in_bga, want=("gap", "acid", "space"), log=print):
     # stage 1 keeps every place the 25 um raster puts within three pixels of the limit (each copper edge
     # is drawn to within a pixel, so a gap at the limit reads at most two pixels wide of it)
     space_px = (widest + 3 * g.res) / g.res if do_space else None
+    if do_space and space is not None:        # each layer's own limit is judged (in worker processes: recorded here)
+        for lname_ in b.layers:
+            fabr.judge(fabr.layer_key("track_space_mm", lname_), "fab_space")
+
     def layer(li):
         lname = b.layers[li]
         cur["key"] = fabr.layer_key("track_space_mm", lname)

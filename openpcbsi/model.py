@@ -4,6 +4,8 @@ import math
 import os
 import re
 
+RASTER_VERSION = 2   # how copper is drawn into the raster: 2: copper rings of non-plated holes; in the cache key
+
 import numpy as np
 
 from . import geom
@@ -228,7 +230,7 @@ class Board:
         if li in self._rasters:
             return self._rasters[li]
         g = self.grid()
-        key = f"raster_{self.sha[:16]}_v{self.snap.get('version', 0)}_{g.res:.4f}_{li}{'_nn' if getattr(self, '_nonet', False) else ''}.npy"
+        key = f"raster_{self.sha[:16]}_v{self.snap.get('version', 0)}_r{RASTER_VERSION}_{g.res:.4f}_{li}{'_nn' if getattr(self, '_nonet', False) else ''}.npy"
         cpath = os.path.join(self.cache_dir, key) if self.cache_dir else None
         if cpath and os.path.exists(cpath):
             r = np.load(cpath)
@@ -282,7 +284,8 @@ class Board:
             return
         items = []                                         # (kind, index, layers, shapes per layer, name)
         for k, p in enumerate(self.pads):
-            if p["net_id"] == 0 and p["poly"] and p["layer_ids"] and p["kind"] != "npth":
+            # a non-plated hole with a copper ring (a mounting pad) is copper too; a bare hole has no layers
+            if p["net_id"] == 0 and p["poly"] and p["layer_ids"]:
                 items.append(("pad", k, p["layer_ids"], f"{p['ref']}.{p['num']}"))
         T = self.tracks
         for k in np.flatnonzero(T["net"] == 0):

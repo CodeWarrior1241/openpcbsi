@@ -1,4 +1,4 @@
-"""openpcbsi acceptance tests: one or more per gap item (#1-#36) and per manufacturing check (#37-#46). Each test builds its own boards with a
+"""openpcbsi acceptance tests: one or more per gap item (#1-#36) and per manufacturing check (#37-#57, #72-#78). Each test builds its own boards with a
 known answer (tests/harness/boards.py), runs openpcbsi as a user would, and compares with an oracle:
 the planted defect, a closed-form result, an independent solver, or a physics invariant.
 
@@ -1913,9 +1913,10 @@ def t56_input_profile():
     # fab-check, offline: the profile's own quotes on stub pages; one figure changed on a page
     prof = fab.load("jlcpcb")
     pages = {}
-    for where, page, quote in fab._quotes(prof):
+    for where, page, quote, *_ in fab._quotes(prof):
         pages.setdefault(page, []).append(quote)
-    stub = {prof["fab"]["pages"][k]: " ".join(v) for k, v in pages.items() if k in prof["fab"]["pages"]}
+    # each quote apart from the next, as on a page (a "label: value" quote is found within 400 characters)
+    stub = {prof["fab"]["pages"][k]: (" " + "-" * 450 + " ").join(v) for k, v in pages.items() if k in prof["fab"]["pages"]}
     r1 = fab.check_pages("jlcpcb", fetch=lambda u: stub.get(u, ""))
     need(not r1["missing"], f"quotes not found on pages that hold them: {[m['quote'][:60] for m in r1['missing']][:3]}")
     main = prof["fab"]["pages"]["main"]
@@ -2024,6 +2025,312 @@ pdn = "openpcbsi"
     need(rc == 3 and "copper layer 4 is called" in se and "Traceback" not in se, f"renamed copper layer: rc {rc}, {se[-300:]}")
     return ok(f"rail name escaped in {len(pages)} report page(s) and compare.html; charts {charts}; rediff without config; own Gerbers "
               f"kept; {len(errs)} non-https pages refused; planted module found; renamed copper layer refused")
+
+
+# ---- services, holes, silkscreen, parts at the edge, thermal reliefs, IPC-D-356, documents (#72-#78) -------
+
+def _limits(ev):
+    return {x["key"]: x for x in ev["fab"]["limits"]}
+
+
+@case(72, "Services and IPC class: a profile's figures differ by service (Sierra web, custom); rows by start copper; the service check fails a board the service does not build; every published limit is judged")
+def t72_services():
+    d = out_dir("t72")
+    sys.path.insert(0, ROOT)
+    from openpcbsi import fab
+    need(not fab.lint(fab.load("sierra")), f"the Sierra profile: {fab.lint(fab.load('sierra'))[:4]}")
+    b = boards.fab_board(d, "four", layers=4, w=0.2, inner_track=0.2)
+    lims = {}
+    for svc in ("web", "custom", "turnkey_pro", "micro"):
+        cfg = toml(os.path.join(d, f"{svc}.toml"), f'[dfm]\nfab = "sierra"\nservice = "{svc}"\n')
+        r = dfm(b, "-c", cfg, out=os.path.join(d, "out_" + svc))
+        need(r["ev"], f"{svc}: no dfm.json: {r['err'][-300:]}")
+        lims[svc] = _limits(r["ev"])
+        need(r["ev"]["limits_not_judged"] == [], f"{svc}: published limits no check judged: {r['ev']['limits_not_judged']}")
+    w, c = lims["web"], lims["custom"]
+    need(w["inner_via_hole_to_copper_mm"]["value"] == 0.3302 and c["inner_via_hole_to_copper_mm"]["value"] == 0.2032,
+         f"inner drill to copper web / custom: {w['inner_via_hole_to_copper_mm']['value']} / {c['inner_via_hole_to_copper_mm']['value']}")
+    need(w["pth_ring_min_mm"]["value"] == 0.1524 and c["pth_ring_min_mm"]["value"] == 0.1016 and lims["micro"]["pth_ring_min_mm"]["value"] == 0.0508,
+         "annular ring by service")
+    # custom, by start copper: 35 um outer = 1 oz finished = 0.5 oz start -> 4 mil; 17.5 um inner = 0.5 oz -> 3 mil / 2.25 mil
+    need(abs(c["track_width_mm"]["value"] - 0.1016) < 1e-9 and "start copper" in c["track_width_mm"]["note"]
+         and abs(c["track_width_mm@In1.Cu"]["value"] - 0.0762) < 1e-9 and abs(c["track_space_mm@In1.Cu"]["value"] - 0.05715) < 1e-9,
+         f"custom rows: {c['track_width_mm']['value']} ({c['track_width_mm']['note'][:80]}), inner {c.get('track_width_mm@In1.Cu', {}).get('value')}")
+    need(c["track_width_mm"]["certainty"] == "interpreted" and c["track_width_mm@In1.Cu"]["certainty"] == "stated",
+         "the outer rows' start-copper reading is not marked interpreted")
+    need(w["mask_web_mm"]["value"] == 0.1016 and "dfm_hb" not in str(w["mask_web_mm"].get("page")), f"web mask web {w['mask_web_mm']}")
+    need(c["mask_web_mm"].get("document") == "2024-01" and "Handbook for DFM" in c["mask_web_mm"]["url"] and "DFM handbook" in c["mask_web_mm"].get("basis", "DFM handbook"),
+         f"a document figure does not name its document: {c['mask_web_mm']}")
+    # mask colour picks the branch
+    blk = toml(os.path.join(d, "black.toml"), '[dfm]\nfab = "sierra"\nservice = "web"\nmask_color = "black"\n')
+    rb = dfm(b, "--checks", "mask", "-c", blk, out=os.path.join(d, "out_black"))
+    need(_limits(rb["ev"])["mask_web_mm"]["value"] == 0.127, "black mask on the web service: not 5 mil")
+    # the service check: 10 x 10 mm, a blind via, 21 through-hole parts, class 3
+    sb = boards.service_board(d)
+    cfg3 = toml(os.path.join(d, "web3.toml"), '[dfm]\nfab = "sierra"\nservice = "web"\nipc_class = 3\n')
+    rw = dfm(sb, "--checks", "service", "-c", cfg3, out=os.path.join(d, "svc_web"))
+    kinds = sorted({f["kind"] for f in ev_findings(rw["ev"], "service", ("fail",))})
+    need(kinds == ["blind_buried", "ipc_class", "min_size", "tht_parts"] and rw["rc"] == 2, f"web, class 3: {kinds}, exit {rw['rc']}")
+    cc = toml(os.path.join(d, "custom3.toml"), '[dfm]\nfab = "sierra"\nservice = "custom"\nipc_class = 3\n')
+    rc_ = dfm(sb, "--checks", "service", "-c", cc, out=os.path.join(d, "svc_custom"))
+    need(rc_["rc"] == 0 and not ev_findings(rc_["ev"], "service", ("fail", "warn")), f"custom, class 3: {[f['reason'][:80] for f in ev_findings(rc_['ev'], 'service')]}")
+    chk = {x["item"]: x for x in rw["ev"]["order_checklist"]}
+    need("service" in chk and "does not fit" in chk["service"]["state"] and "ipc356" in chk, f"checklist: {list(chk)}")
+    bad = toml(os.path.join(d, "bad.toml"), '[dfm]\nfab = "sierra"\nservice = "express"\n')
+    rx = dfm(sb, "--checks", "service", "-c", bad, out=os.path.join(d, "svc_bad"))
+    need(rx["rc"] == 3 and "express" in rx["err"] + rx["out"], f"an unknown service: exit {rx['rc']}")
+    return ok("web / custom / micro limits differ as published; start-copper rows (outer interpreted); mask colour branch; the web service "
+              "fails a 10 mm, blind-via, 21-THT, class-3 board, custom does not; every published limit judged for each service")
+
+
+@case(73, "Holes: wall to the board edge, back drill to copper on the layers it cuts, aspect ratio, microvia depth over drill (Sierra and JLCPCB figures)")
+def t73_holes():
+    d = out_dir("t73")
+    cs = toml(os.path.join(d, "sierra.toml"), '[dfm]\nfab = "sierra"\nservice = "custom"\n')
+    r = dfm(boards.holes_board(d, "planted"), "--checks", "drill", "-c", cs)
+    need(r["ev"], f"no dfm.json: {r['err'][-300:]}")
+    fs = ev_findings(r["ev"], "fab_drill")
+    by = {}
+    for f in fs:
+        by.setdefault(f["kind"], []).append(f)
+    need(by.get("hole_edge") and abs(by["hole_edge"][0]["value"] - 0.13) < 0.005 and by["hole_edge"][0]["limit"] == 0.1524,
+         f"hole to edge: {[(f['value'], f['limit']) for f in by.get('hole_edge', [])]}")
+    need(by.get("backdrill") and by["backdrill"][0]["layer"] == "In2.Cu" and abs(by["backdrill"][0]["value"] - (0.42 - (0.3 + 0.2032) / 2)) < 0.005,
+         f"back drill: {[(f['value'], f['layer']) for f in by.get('backdrill', [])]}")
+    ar = by.get("aspect_ratio") or []
+    need(len(ar) == 1 and ar[0]["severity"] == "warn" and "interpreted" in ar[0]["basis"] + ar[0]["reason"], f"aspect ratio: {[(f['severity'], f['reason'][:80]) for f in ar]}")
+    mv = by.get("microvia_aspect") or []
+    need(len(mv) == 1 and mv[0]["severity"] == "fail" and abs(-mv[0]["value"] - 0.12 / 0.155) < 0.01, f"microvia: {[(f['value'], f['severity']) for f in mv]}")
+    other = [f for f in fs if f["severity"] in ("fail", "warn") and f["kind"] not in ("hole_edge", "backdrill", "aspect_ratio", "microvia_aspect", "edge")]
+    need(not other, f"other findings: {[(f['kind'], f['reason'][:70]) for f in other]}")
+    rj = dfm(os.path.join(d, "planted", "planted.kicad_pcb"), "--checks", "drill", out=os.path.join(d, "jlc"))
+    jb = {f["kind"] for f in ev_findings(rj["ev"], "fab_drill", ("fail", "warn"))}
+    need("backdrill" in jb and "aspect_ratio" not in jb and "microvia_aspect" not in jb and "hole_edge" not in jb,
+         f"JLCPCB (0.2 mm back-drill safety, 16:1, 1:1, no hole-to-edge figure): {sorted(jb)}")
+    clean = dfm(boards.holes_board(d, "clean", planted=False), "--checks", "drill", "-c", cs)
+    need(clean["rc"] == 0 and not ev_findings(clean["ev"], None, ("warn", "fail")),
+         f"clean board: exit {clean['rc']}, {[f['reason'][:80] for f in ev_findings(clean['ev'], None, ('warn', 'fail'))]}")
+    m = _rule(r["ev"], "fab_drill")["metrics"]["board"]
+    return ok(f"hole wall 0.13 mm from the edge, back drill 0.17 mm from In2.Cu copper, aspect {m['aspect_ratio']}:1 warned (interpreted), "
+              f"microvia {m['max_blind_aspect_ratio']}:1 failed; JLCPCB judges the back drill only; clean board clean")
+
+
+@case(74, "Silkscreen: a thin line, small text, silk at a pad's opening and over a hole warn; the clean board does not; both readers read the silkscreen")
+def t74_silk():
+    d = out_dir("t74")
+    r = dfm(boards.silk_board(d, "planted"), "--checks", "silk")
+    need(r["ev"], f"no dfm.json: {r['err'][-300:]}")
+    fs = ev_findings(r["ev"], "silk")
+    kinds = sorted(f["kind"] for f in fs)
+    need(kinds == ["silk_height", "silk_hole", "silk_to_pad", "silk_width"] and all(f["severity"] == "warn" for f in fs),
+         f"silk findings: {[(f['kind'], f['severity'], f['reason'][:60]) for f in fs]}")
+    w = next(f for f in fs if f["kind"] == "silk_width")
+    need(abs(w["value"] - 0.1) < 1e-6 and w["limit"] == 0.15, f"line width {w['value']} against {w['limit']}")
+    tp = next(f for f in fs if f["kind"] == "silk_to_pad")
+    need(abs(tp["value"] - 0.05) <= 0.03, f"silk to pad {tp['value']}")
+    need(r["rc"] == 1, f"exit {r['rc']}: silk warns, it does not fail")
+    clean = dfm(boards.silk_board(d, "clean", planted=False), "--checks", "silk")
+    need(clean["rc"] == 0 and not ev_findings(clean["ev"], "silk"), f"clean: {[f['reason'][:70] for f in ev_findings(clean['ev'], 'silk')]}")
+    os.environ["OPENPCBSI_READER"] = "pcbnew"
+    try:
+        rp = dfm(os.path.join(d, "planted", "planted.kicad_pcb"), "--checks", "silk", out=os.path.join(d, "pcbnew"))
+    finally:
+        os.environ.pop("OPENPCBSI_READER")
+    kp = sorted(f["kind"] for f in ev_findings(rp["ev"], "silk"))
+    need(kp == kinds, f"pcbnew reader: {kp}")
+    return ok(f"4 planted silk faults warn (line {w['value']} mm, text, {tp['value']:.3f} mm to an opening, over a hole); clean board clean; both readers agree")
+
+
+@case(75, "Parts at the edge: JLCPCB's body-to-edge and fiducial-to-edge minimums fail without edge rails and are met by rails; Sierra's recommendations are listed; connector and pad-to-hole spacing listed")
+def t75_edge():
+    d = out_dir("t75")
+    b = boards.edge_board(d, "planted")
+    eco = toml(os.path.join(d, "eco.toml"), '[dfm]\nservice = "economic"\n')
+    r = dfm(b, "--checks", "parts", "-c", eco)
+    need(r["ev"], f"no dfm.json: {r['err'][-300:]}")
+    pe = ev_findings(r["ev"], "part_edge", ("fail",))
+    need(len(pe) == 1 and pe[0]["refs"] == ["C1"] and abs(pe[0]["value"] - 1.0) < 0.01 and pe[0]["limit"] == 2.5, f"part to edge: {[(f['refs'], f['value']) for f in pe]}")
+    fe = [f for f in ev_findings(r["ev"], "assembly", ("fail",)) if f["kind"].startswith("fid_edge")]
+    need(len(fe) == 1 and abs(fe[0]["value"] - 2.0) < 0.01 and fe[0]["limit"] == 3.35, f"fiducial to edge: {[(f['value'], f['limit']) for f in fe]}")
+    fm = [f for f in ev_findings(r["ev"], "assembly", ("info",)) if f["kind"].startswith("fid_mask")]
+    need(len(fm) == 1, "a 1 mm opening on a 1 mm fiducial is not listed against the 2x opening")
+    rails = toml(os.path.join(d, "rails.toml"), '[dfm]\nservice = "economic"\nedge_rails = true\n')
+    r2 = dfm(b, "--checks", "parts", "-c", rails, out=os.path.join(d, "rails"))
+    need(not ev_findings(r2["ev"], "part_edge", ("fail",)) and not [f for f in ev_findings(r2["ev"], "assembly", ("fail",)) if "fid_edge" in f["kind"]],
+         "edge rails do not carry the part and the fiducial")
+    si = toml(os.path.join(d, "sierra.toml"), '[dfm]\nfab = "sierra"\n')
+    rs = dfm(b, "--checks", "parts", "-c", si, out=os.path.join(d, "sierra"))
+    info = ev_findings(rs["ev"], None, ("info",))
+    has = lambda kind: [f for f in info if f["kind"].startswith(kind)]
+    need(has("part_edge_rec:C1") and has("fid_edge:FID1") and has("connector:J1/J2") and has("part_hole:U1:part_to_hole_wall_mm")
+         and has("part_hole:U1:part_to_ring_mm"), f"Sierra's recommendations: {sorted({f['kind'] for f in info})}")
+    need(not ev_findings(rs["ev"], None, ("fail",)), f"a Sierra recommendation failed: {[f['reason'][:80] for f in ev_findings(rs['ev'], None, ('fail',))]}")
+    clean = dfm(boards.edge_board(d, "clean", planted=False), "--checks", "parts", "-c", eco)
+    need(not [f for f in ev_findings(clean["ev"], None, ("fail", "warn"))], f"clean: {[f['reason'][:80] for f in ev_findings(clean['ev'], None, ('fail', 'warn'))]}")
+    return ok("JLCPCB economic: C1 body 1.0 mm (2.5) and FID1 2.0 mm (3.35) from the edge fail, edge rails carry both; Sierra: part, fiducial, "
+              "connector and pad-to-hole recommendations listed, none failed; clean board clean")
+
+
+@case(76, "Thermal reliefs: a through-hole pad's spokes into one plane are counted and its solid join to another is found; ranked, not judged")
+def t76_thermal():
+    d = out_dir("t76")
+    r = dfm(boards.thermal_board(d), "--checks", "parts", "--fab", "sierra")
+    need(r["ev"], f"no dfm.json: {r['err'][-300:]}")
+    tr = _rule(r["ev"], "thermal_relief")
+    rows = {x["layer"]: x for x in tr["rows"] if x["ref"] == "J1"}
+    need(rows.get("In1.Cu", {}).get("connection") == "spokes" and rows["In1.Cu"]["spokes"] == 4 and abs(rows["In1.Cu"]["spoke_mm"] - 0.3) <= 0.06,
+         f"In1.Cu (thermal): {rows.get('In1.Cu')}")
+    need(rows.get("In2.Cu", {}).get("connection") == "solid", f"In2.Cu (solid): {rows.get('In2.Cu')}")
+    need(not tr["findings"] and _chk(r["ev"], "thermal_relief")["status"] == "ranked" and tr["params"]["guide_spokes_min"] == 4,
+         f"ranking judged or guide missing: {tr['params']}")
+    return ok(f"J1: 4 spokes of {rows['In1.Cu']['spoke_mm']} mm on In1.Cu, solid on In2.Cu; Sierra's guide (4 spokes) shown, not judged")
+
+
+@case(77, "IPC-D-356: KiCad's netlist is plotted with the files and agrees with the board; a netlist in the files sent with a pad on another net fails")
+def t77_ipc356():
+    d = out_dir("t77")
+    b = boards.chip_board(d, "net")
+    r = dfm(b, "--checks", "output")
+    m = _rule(r["ev"], "output_match")["metrics"]["plotted"].get("ipc356") or {}
+    need(m.get("records", 0) > 0 and m.get("net_differences") == 0 and m.get("pads_not_on_board") == 0, f"plotted netlist: {m}")
+    sent = os.path.join(d, "sent")
+    shutil.rmtree(sent, ignore_errors=True)
+    shutil.copytree(os.path.join(r["dir"], "fab_files"), sent)
+    os.remove(os.path.join(sent, ".openpcbsi-plot"))
+    nl = [f for f in os.listdir(sent) if f.endswith(".d356")][0]
+    lines = open(os.path.join(sent, nl)).read().splitlines()
+    k = next(i for i, ln in enumerate(lines) if ln[:3] in ("317", "327") and ln[3:17].strip() not in ("", "N/C")
+             and ln[20:26].strip() not in ("", "VIA"))
+    lines[k] = lines[k][:3] + "WRONGNET".ljust(14) + lines[k][17:]
+    open(os.path.join(sent, nl), "w").write("\n".join(lines) + "\n")
+    r2 = dfm(b, "--checks", "output", "--gerbers", sent, out=os.path.join(d, "out2"))
+    bad = [f for f in ev_findings(r2["ev"], "output_match", ("fail",)) if f["kind"] == "diff:ipc356"]
+    need(len(bad) == 1 and "WRONGNET" in bad[0]["reason"] and r2["rc"] == 2, f"changed netlist: {[f['reason'][:120] for f in bad]}, exit {r2['rc']}")
+    return ok(f"plotted netlist: {m['records']} records agree; a pad moved to another net in the files sent fails")
+
+
+def _tiny_pdf(path, pages):
+    """A minimal PDF with one line of Helvetica text per page (for fab-check's document reading)."""
+    objs = ["<< /Type /Catalog /Pages 2 0 R >>", None, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    kids = []
+    for t in pages:
+        body = f"BT /F1 10 Tf 40 700 Td ({t}) Tj ET".encode()
+        objs.append(f"<< /Length {len(body)} >>\nstream\n{body.decode()}\nendstream")
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {len(objs)} 0 R >>")
+        kids.append(len(objs))
+    objs[1] = f"<< /Type /Pages /Kids [{' '.join(f'{k} 0 R' for k in kids)}] /Count {len(kids)} >>"
+    out, offs = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs):
+        offs.append(len(out))
+        out += f"{i + 1} 0 obj\n{o}\nendobj\n".encode()
+    x = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode() + "".join(f"{o:010d} 00000 n \n" for o in offs).encode()
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n".encode()
+    open(path, "wb").write(out)
+
+
+@case(78, "Documents as sources: fab-check finds a quote on the cited page of a local copy, reports a quote not on that page, leaves quotes unverified without a copy and refuses another edition")
+def t78_documents():
+    d = out_dir("t78")
+    sys.path.insert(0, ROOT)
+    import hashlib as _h
+    from openpcbsi import fab
+    docs = os.path.join(d, "docs")
+    os.makedirs(docs, exist_ok=True)
+    pdf = os.path.join(docs, "guide.pdf")
+    _tiny_pdf(pdf, ["Drill to copper Min. 8 mils", "Tolerance in Solder Mask Webbing Green 4 mils"])
+    sha = _h.sha256(open(pdf, "rb").read()).hexdigest()
+    prof = toml(os.path.join(d, "docfab.toml"), f'''[fab]
+name = "DocFab"
+retrieved = "2026-11-30"
+[fab.documents.g]
+title = "Guide"
+date = "2026-01"
+file = "guide.pdf"
+sha256 = "{sha}"
+[published.clearance]
+via_hole_to_copper_mm = {{ value = 0.2032, page = "g", doc_page = 1, quote = "Drill to copper Min. 8 mils", measurand = "hole_wall_to_copper" }}
+[published.mask]
+web_mm = {{ value = 0.1016, page = "g", doc_page = 1, quote = "Tolerance in Solder Mask Webbing Green 4 mils", measurand = "mask_web" }}
+''')
+    need(not fab.lint(fab.load(prof)), f"lint: {fab.lint(fab.load(prof))}")
+    os.environ.pop("OPENPCBSI_FAB_DOCS", None)
+    r0 = fab.check_pages(prof, fetch=lambda u: "")
+    need(len(r0["unverified"]) == 2 and not r0["missing"], f"no local copy: {r0['unverified']}, missing {r0['missing']}")
+    os.environ["OPENPCBSI_FAB_DOCS"] = docs
+    try:
+        r1 = fab.check_pages(prof, fetch=lambda u: "")
+        found = {q["quote"]: q["found"] for q in r1["quotes"]}
+        need(found["Drill to copper Min. 8 mils"] and not found["Tolerance in Solder Mask Webbing Green 4 mils"]
+             and len(r1["missing"]) == 1, f"page 1 holds the first quote only: {found}")
+        _tiny_pdf(pdf, ["Drill to copper Min. 10 mils", "x"])
+        r2 = fab.check_pages(prof, fetch=lambda u: "")
+        need(r2["pages"]["g"]["error"] and "edition" in r2["pages"]["g"]["error"], f"another edition: {r2['pages']['g']}")
+    finally:
+        os.environ.pop("OPENPCBSI_FAB_DOCS", None)
+    return ok("a quote on its cited page found, one cited to the wrong page reported; no copy: unverified, not missing; another edition refused")
+
+
+@case(79, "A board's config lives beside it: init writes <board>.openpcbsi.toml there; evaluate and dfm use it without -c; -c overrides it; a copy of the board elsewhere does not pick it up")
+def t79_config_beside():
+    d = out_dir("t79")
+    b = boards.rail_board(d, "own", current_field="1.5A", second_rail=False)
+    own = os.path.splitext(b)[0] + ".openpcbsi.toml"
+    if os.path.exists(own):
+        os.remove(own)
+    rc, so, se, dt = run(["init", b])
+    need(rc == 0 and os.path.exists(own), f"init: exit {rc}, {own} {'exists' if os.path.exists(own) else 'missing'}: {(so + se)[-200:]}")
+    need(not os.path.exists(os.path.join(ROOT, "boards")), "init wrote into the openpcbsi checkout")
+    txt = open(own).read().replace('reference_nets = ["GND"]', 'reference_nets = ["GND"]\nraster_res = 0.05', 1)
+    open(own, "w").write(txt)
+    r = evaluate(b, "--checks", "dc", "--no-drc", out=os.path.join(d, "ev"))
+    cf = lambda res, key="ev": str((res.get(key) or {}).get("config"))          # paths in reports are relative to the report
+    need(cf(r).endswith("own.openpcbsi.toml"), f"evaluate without -c: config {cf(r)}")
+    f = dfm(b, "--checks", "service", out=os.path.join(d, "dfm"))
+    need(cf(f).endswith("own.openpcbsi.toml"), f"dfm without -c: config {cf(f)}")
+    other = toml(os.path.join(d, "other.toml"), "[board]\nreference_nets = [\"GND\"]\n")
+    r2 = evaluate(b, "--checks", "dc", "--no-drc", "-c", other, out=os.path.join(d, "ev2"))
+    need(cf(r2).endswith("other.toml"), f"-c does not override: {cf(r2)}")
+    cp = os.path.join(d, "copy")
+    os.makedirs(cp, exist_ok=True)
+    shutil.copy(b, os.path.join(cp, "own.kicad_pcb"))
+    r3 = evaluate(os.path.join(cp, "own.kicad_pcb"), "--checks", "dc", "--no-drc", out=os.path.join(d, "ev3"))
+    need("detected" in cf(r3), f"a copy of the board elsewhere used another board's config: {cf(r3)}")
+    return ok("init wrote the config beside the board; evaluate and dfm used it without -c; -c overrode it; a copy elsewhere was detected afresh")
+
+
+@case(80, "Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)
+def t80_built_boards():
+    sys.path.insert(0, os.path.join(ROOT, "tests", "harness"))
+    import corpus
+    built = [e["name"] for e in corpus.manifest() if e.get("built") and corpus.recorded(e["name"])]
+    if not built:
+        return blocked("no built board recorded in the corpus (python3 tests/harness/corpus.py build)")
+    lines, bad = [], []
+    base = out_dir("t80")
+    impossible = {"hole_overlap": "holes that cut into each other", "exposed": "another net's copper inside a pad opening",
+                  "diff:ipc356": "the netlist differs from the board"}
+    for name in built:
+        r = corpus.recorded(name)
+        out = os.path.join(base, name)
+        res = dfm(r["board"], "--checks", "copper,drill,mask,silk,parts,output", out=out, timeout=7200)
+        ev = res["ev"]
+        if not ev:
+            bad.append(f"{name}: no dfm.json ({res['err'][-200:]})")
+            continue
+        for f in ev["findings"]:
+            k = f.get("kind") or ""
+            if f["severity"] == "fail" and (k in impossible or k.startswith("gap:")):
+                bad.append(f"{name}: {impossible.get(k, 'a chip that cannot reach its pads')}: {f['reason'][:120]}")
+        om = _chk(ev, "output_match")
+        if om["status"] == "could not check":
+            bad.append(f"{name}: KiCad's plot differs from the reading: {om['note'][:120]}")
+        if (ev.get("reader") or {}).get("cross_check", {}).get("n_problems"):
+            bad.append(f"{name}: the two readings differ")
+        per = {c["check"]: (c["fail"], c["warn"]) for c in ev["checks"] if c["tier"] == "rule" and (c["fail"] or c["warn"])}
+        lines.append(f"{name}: {ev['status']} " + ", ".join(f"{k} {a}f/{w}w" for k, (a, w) in per.items()))
+    need(not bad, "; ".join(bad[:8]))
+    return ok("; ".join(lines))
 
 
 # ---- the 3D-region and pad-void tests (tests/acceptance_em.py), registered here ------------------

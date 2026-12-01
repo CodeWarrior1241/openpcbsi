@@ -3,7 +3,7 @@
   python3 -m openpcbsi evaluate BOARD [-c CONFIG] [--waivers FILE] [--families g1,rp,sd,si,th,emc,ev]
                                      [--checks ...] [--json OUT] [-o OUT] [--no-drc] [--no-markers]
                                      (G18/G21: scorecard and exit code 0 ok / 1 warn / 2 fail / 3 error)
-  python3 -m openpcbsi init    BOARD [-o boards/NAME.toml] [--force]   (EV5: draft a config from the board)
+  python3 -m openpcbsi init    BOARD [-o FILE] [--force]   (EV5: draft <board>.openpcbsi.toml beside the board)
   python3 -m openpcbsi check   BOARD [-c CONFIG] [--checks drc,impedance,...] [--rules ref_plane,...] [-o OUT]
   python3 -m openpcbsi compare BOARD_A BOARD_B -c CONFIG [--checks ...]
   python3 -m openpcbsi rediff  RUN_DIR_A RUN_DIR_B            (A/B from two finished runs)
@@ -142,13 +142,17 @@ def main(argv=None):
         for k, v in r["pages"].items():
             print(f"  page {k}: {'could not be read: ' + v['error'] if v['error'] else 'read'}  {v['url']}")
         n = len(r["quotes"])
-        print(f"  {n - len(r['missing'])} of {n} quoted figures found on their pages")
+        nu = len(r.get("unverified", []))
+        print(f"  {n - len(r['missing']) - nu} of {n} quoted figures found on their pages"
+              + (f"; {nu} from documents with no local copy here, not verified" if nu else ""))
         for m in r["missing"]:
-            print(f"  NOT FOUND [{m['page']}] {m['where']}: \"{m['quote'][:110]}\"" + (f" ({m['note']})" if m.get("note") else ""))
+            where = f"{m['page']}" + (f" p. {m['doc_page']}" if m.get("doc_page") else "")
+            print(f"  NOT FOUND [{where}] {m['where']}: \"{m['quote'][:110]}\"" + (f" ({m['note']})" if m.get("note") else ""))
         if a.json_out:
             import json
             json.dump(r, open(a.json_out, "w"), indent=1)
-        print("every quote is still on its page: the profile can be dated today" if not r["missing"] else
+        print(("every quote is still on its page: the profile can be dated today" if not nu else
+               "every quote that could be read is still on its page") if not r["missing"] else
               "the quotes not found above must be checked by hand and the profile updated (figures, quotes, retrieved date)")
         return 0 if not r["missing"] else 1
     if a.cmd == "verify-signoff":
@@ -199,7 +203,7 @@ def main(argv=None):
         from . import detect, snapshot
         snap = snapshot.load_or_extract(a.board, runmod.CACHE)
         cfg, notes = detect.detect(snap)
-        out = a.out or os.path.join(runmod.ROOT, "boards", os.path.splitext(os.path.basename(a.board))[0] + ".toml")
+        out = a.out or os.path.splitext(os.path.abspath(a.board))[0] + runmod.CONFIG_SUFFIX     # beside the board
         if os.path.exists(out) and not a.force:
             print(f"init: {out} exists; use --force or -o", file=sys.stderr)
             return 1

@@ -57,23 +57,25 @@ from . import geom, packages
 from .drc import finding, result
 
 SCHEMA = "openpcbsi-dfm/2"
-GROUPS = {"audit": ["rule_audit"], "output": ["output_match"], "copper": ["fab_track", "fab_space", "same_net_gap", "acid_trap", "copper"],
-          "drill": ["fab_drill"], "mask": ["mask_web", "mask_exposed", "via_pad"], "paste": ["paste"],
-          "parts": ["footprint", "part_spacing", "assembly"], "reflow": ["reflow"], "chips": ["chips"]}
+GROUPS = {"audit": ["rule_audit"], "service": ["service"], "output": ["output_match"],
+          "copper": ["fab_track", "fab_space", "same_net_gap", "acid_trap", "copper"],
+          "drill": ["fab_drill"], "mask": ["mask_web", "mask_exposed", "via_pad"], "paste": ["paste"], "silk": ["silk"],
+          "parts": ["footprint", "part_spacing", "part_edge", "assembly", "thermal_relief"], "reflow": ["reflow"], "chips": ["chips"]}
 REQ = {"rule_audit": "MF19", "output_match": "MF20", "fab_track": "MF3", "fab_space": "MF12", "same_net_gap": "MF2",
        "fab_drill": "MF13", "mask_web": "MF4", "mask_exposed": "MF5", "via_pad": "MF14", "paste": "MF15", "footprint": "MF16",
-       "part_spacing": "MF17", "assembly": "MF18", "acid_trap": "MF1", "copper": "MF21", "reflow": "MF7", "chips": "MF8"}
-RANKINGS = ("acid_trap", "copper", "reflow", "chips")
-ORDER = ["rule_audit", "output_match", "fab_track", "fab_space", "same_net_gap", "fab_drill", "mask_web", "mask_exposed", "via_pad",
-         "paste", "footprint", "part_spacing", "assembly", "acid_trap", "copper", "reflow", "chips"]
+       "part_spacing": "MF17", "assembly": "MF18", "acid_trap": "MF1", "copper": "MF21", "reflow": "MF7", "chips": "MF8",
+       "service": "MF22", "silk": "MF23", "part_edge": "MF24", "thermal_relief": "MF25"}
+RANKINGS = ("acid_trap", "copper", "reflow", "chips", "thermal_relief")
+ORDER = ["rule_audit", "service", "output_match", "fab_track", "fab_space", "same_net_gap", "fab_drill", "mask_web", "mask_exposed", "via_pad",
+         "paste", "silk", "footprint", "part_spacing", "part_edge", "assembly", "acid_trap", "copper", "thermal_relief", "reflow", "chips"]
 NOT_CHECKED = [
     "what the fabricator's CAM does to the files: etch compensation, changes to mask openings, panelisation",
     "the etched cross-section (etch factor) and finished track width (the published tolerance is recorded, not judged)",
-    "drill aspect ratio, copper balance and warpage against a limit (no published figure; the copper shares are listed)",
+    "copper balance and warpage against a limit (no published figure; the copper shares are listed)",
     "part height, shadowing in reflow and the second pass of a double-sided board (KiCad carries no part heights)",
     "a land pattern against its part's data sheet (only two-pad chips, against the nominal body of their EIA size)",
     "stencil aperture shapes and paste volume beyond the IPC-7525 ratios",
-    "silkscreen, test access, panel rails and tooling holes",
+    "test access, panel rails and tooling holes; silkscreen legibility beyond line width, text height and distance to openings",
     "clearance, annular rings and holes as KiCad's DRC sees them: MF19 says whether its rules match the fabricator",
 ]
 TOL = 0.003          # mm: polygons approximate arcs to 2 um
@@ -268,6 +270,30 @@ def order_checklist(ctx, fabr, rules):
                     f"add them to the panel or order them", "set_in_config": False, "basis": fabr.src("rails_required")})
     out.append({"item": "solder-mask colour", "state": str(cfg["dfm"].get("mask_color", "green")), "set_in_config": True,
                 "basis": "board config (the pad-spacing figure depends on it)"})
+    if fabr.service:
+        sv = rules.get("service")
+        bad = [f["msg"] for f in (sv or {}).get("findings", []) if f["severity"] == "error"]
+        out.append({"item": "service", "state": f"order under {fabr.service_name}, IPC class {fabr.ipc_class}"
+                    + (f": the board does not fit it ({'; '.join(m[:90] for m in bad[:3])})" if bad else ""),
+                    "set_in_config": bool(cfg["dfm"].get("service")), "basis": "board config [dfm] service, ipc_class"})
+    vp = rules.get("via_pad")
+    nt = (vp or {}).get("metrics", {}).get("vias", {}).get("untented_by_service")
+    if nt:
+        out.append({"item": "via tenting", "state": f"{fabr.service_name} does not tent vias: {nt} vias KiCad tents beside pads are judged "
+                    f"open; tented vias need another service", "set_in_config": False, "basis": fabr.src("tenting")})
+    if fabr.get("dnp_no_paste"):
+        dnp = sorted({p["ref"] for p in ctx.b.pads if p.get("paste") and ctx.b.fps.get(p["ref"], {}).get("dnp")})
+        if dnp:
+            out.append({"item": "paste on DNP parts", "state": f"{len(dnp)} DNP parts have paste apertures in the stencil layers KiCad plots "
+                        f"({_few(dnp, 6)}): {fabr.name} asks for no paste on them; say so on the assembly drawing or remove the apertures",
+                        "set_in_config": False, "basis": fabr.src("dnp_no_paste")})
+    tol = fabr.get("impedance_tolerance_pct")
+    if tol is not None:
+        out.append({"item": "controlled impedance", "state": f"{fabr.service_name} holds +/-{tol:g} %: judge impedance targets at that "
+                    f"tolerance, or order a tighter one", "set_in_config": False, "basis": fabr.src("impedance_tolerance_pct")})
+    for k, e in fabr.limits.items():
+        if k.startswith("order:"):
+            out.append({"item": k[6:].replace("_", " "), "state": str(e["value"]), "set_in_config": False, "basis": fabr.src(k)})
     return out
 
 
@@ -399,6 +425,8 @@ def rule_fab_track(ctx, fabr, bga):
     mx, my = (T["x1"] + T["x2"]) / 2, (T["y1"] + T["y2"]) / 2
     field = g.sample(bga, mx, my)
     tol = fabr.get("track_tolerance_pct")
+    for lname in b.layers:                        # each layer's own limit is judged, also where it has no tracks
+        fabr.judge(fabr.layer_key("track_width_mm", lname), "fab_track")
     for li, lname in enumerate(b.layers):
         on = T["layer"] == li
         if not on.any():
@@ -582,7 +610,9 @@ def rule_fab_drill(ctx, fabr):
     from . import exact
     lim_c = {"via": (lim("via_hole_to_copper_mm"), lim("inner_via_hole_to_copper_mm"), "via_hole_to_copper_mm", "inner_via_hole_to_copper_mm"),
              "pth": (lim("pth_hole_to_copper_mm"), lim("inner_pth_hole_to_copper_mm"), "pth_hole_to_copper_mm", "inner_pth_hole_to_copper_mm"),
-             "npth": (lim("npth_hole_to_copper_mm"), lim("npth_hole_to_copper_mm"), "npth_hole_to_copper_mm", "npth_hole_to_copper_mm")}
+             "npth": (lim("npth_hole_to_copper_mm"), lim("inner_npth_hole_to_copper_mm") if lim("inner_npth_hole_to_copper_mm") is not None
+                      else lim("npth_hole_to_copper_mm"), "npth_hole_to_copper_mm",
+                      "inner_npth_hole_to_copper_mm" if "inner_npth_hole_to_copper_mm" in fabr.limits else "npth_hole_to_copper_mm")}
     rast = [b.raster(l) for l in range(L)]
     cu = {}
     cand = marginal_n = 0
@@ -655,12 +685,99 @@ def rule_fab_drill(ctx, fabr):
     # ---- board thickness
     t = b.stack.thickness
     tmin, tmax = lim("thickness_min_mm"), lim("thickness_max_mm")
-    if tmin is not None and tmax is not None and not (tmin - 1e-3 <= t <= tmax + 1e-3):
-        agg.add(("thickness",), "error", t, f"board thickness {t:.2f} mm, outside {tmin:g} to {tmax:g} mm ({fabr.src('thickness_min_mm')})",
-                limit=tmin if t < tmin else tmax, unit="mm", basis=fabr.src("thickness_min_mm"), kind="thickness")
+    for lo_hi, limit, key in (("below", tmin, "thickness_min_mm"), ("above", tmax, "thickness_max_mm")):
+        if limit is not None and ((t < limit - 1e-3) if lo_hi == "below" else (t > limit + 1e-3)):
+            agg.add(("thickness",), "error", t, f"board thickness {t:.2f} mm, {lo_hi} the {limit:g} mm {'minimum' if lo_hi == 'below' else 'maximum'} "
+                    f"({fabr.src(key)})", limit=limit, unit="mm", basis=fabr.src(key), kind="thickness")
+    opts = lim("thickness_options_mm")
+    if opts and not any(abs(t - o) <= 0.1 * o + 1e-6 for o in opts):
+        agg.add(("thickness_options",), "error", t, f"board thickness {t:.2f} mm is none of the {', '.join(f'{o:g}' for o in opts)} mm the "
+                f"{fabr.service_name} builds (within 10 %) ({fabr.src('thickness_options_mm')})", limit=min(opts, key=lambda o: abs(o - t)),
+                unit="mm", basis=fabr.src("thickness_options_mm"), kind="thickness_options")
+    # ---- aspect ratio: a through hole's board thickness over its drill; a blind via's depth over its drill
     plated = np.r_[V["drill"], [min(p["drill"], p.get("drill_y") or p["drill"]) for p in holes if p["kind"] == "pth"]]
+    ar_max, mar_max = lim("aspect_ratio_max"), lim("microvia_aspect_ratio_max")
+    through = (V["top"] == 0) & (V["bot"] == L - 1) if len(V["x"]) else np.zeros(0, bool)
+    th_drills = np.r_[V["drill"][through], [min(p["drill"], p.get("drill_y") or p["drill"]) for p in holes if p["kind"] == "pth"]]
+    if ar_max is not None and len(th_drills):
+        for u in np.unique(np.round(th_drills, 4)):
+            ar = t / float(u)
+            if ar > ar_max + 1e-6:
+                sel_v = np.flatnonzero(through & (np.abs(V["drill"] - u) < 5e-5)) if len(V["x"]) else []
+                x, y = (V["x"][sel_v[0]], V["y"][sel_v[0]]) if len(sel_v) else next(((p["x"], p["y"]) for p in holes if abs(p["drill"] - u) < 5e-5), (None, None))
+                n_ = int(np.sum(np.abs(th_drills - u) < 5e-5))
+                agg.add(("aspect", float(u)), fabr.severity("aspect_ratio_max", "error"), -ar,
+                        f"{n_} plated through holes of {u:g} mm in a {t:.2f} mm board: aspect ratio {ar:.1f}:1, above {ar_max:g}:1 "
+                        f"({fabr.src('aspect_ratio_max')})", x, y, n=n_, limit=ar_max, unit="", basis=fabr.src("aspect_ratio_max"), kind="aspect_ratio")
+    micro = []
+    if mar_max is not None and len(V["x"]):
+        cuz = {c["name"]: c for c in b.stack.copper}
+        for k in np.flatnonzero(~through):
+            a, z = b.layers[int(V["top"][k])], b.layers[int(V["bot"][k])]
+            if a not in cuz or z not in cuz:
+                continue
+            depth = cuz[z]["z_top"] - cuz[a]["z_bot"]               # dielectric between the via's two copper layers
+            r_ = depth / float(V["drill"][k])
+            micro.append(r_)
+            if r_ > mar_max + 1e-6:
+                agg.add(("micro_aspect", a, z, round(float(V["drill"][k]), 4)), "error", -r_,
+                        f"blind or buried via {a} to {z}, {float(V['drill'][k]):g} mm drill through {depth:.3f} mm of dielectric: depth over "
+                        f"drill {r_:.2f}:1, above {mar_max:g}:1 ({fabr.src('microvia_aspect_ratio_max')})", V["x"][k], V["y"][k],
+                        net=b.net_names[V["net"][k]], limit=mar_max, unit="", basis=fabr.src("microvia_aspect_ratio_max"), kind="microvia_aspect")
+    # ---- hole wall to the board edge (castellated holes cut it on purpose)
+    hedge = lim("hole_to_edge_mm")
+    if hedge is not None and outline:
+        so = geom.ring_segments(outline)
+        for k, h in enumerate(H):
+            if k in cast:
+                continue
+            cx, cy = (h[0] + h[2]) / 2, (h[1] + h[3]) / 2
+            dd = min(float(geom.point_seg_dist(px_, py_, so[:, 0], so[:, 1], so[:, 2], so[:, 3]).min()) for px_, py_ in ((h[0], h[1]), (h[2], h[3]), (cx, cy))) - h[4]
+            if dd < hedge - 1e-3:
+                who = f"{h[9]['ref']}.{h[9]['num']}" if h[9] else "via"
+                agg.add(("hole_edge", h[5]), "error", dd, f"{who}: hole wall {max(dd, 0):.3f} mm from the board edge, below {hedge:g} mm "
+                        f"({fabr.src('hole_to_edge_mm')})", cx, cy, limit=hedge, unit="mm", basis=fabr.src("hole_to_edge_mm"), kind="hole_edge")
+    # ---- hole density: holes over the board's area
+    dens = lim("hole_density_per_in2")
+    area_in2 = None
+    if outline:
+        outer = max(outline, key=lambda r: abs(geom.ring_area(r)))
+        area_in2 = (2 * abs(geom.ring_area(outer)) - sum(abs(geom.ring_area(r)) for r in outline)) / 645.16
+        if dens is not None and area_in2 > 0 and len(H) / area_in2 > dens + 1e-6:
+            agg.add(("density",), fabr.severity("hole_density_per_in2", "error"), -len(H) / area_in2,
+                    f"{len(H)} holes in {area_in2:.2f} sq in: {len(H) / area_in2:.0f} holes per sq in, above the {dens:g} of the "
+                    f"{fabr.service_name} ({fabr.src('hole_density_per_in2')})", limit=dens, unit="holes/in2",
+                    basis=fabr.src("hole_density_per_in2"), kind="hole_density")
+    # ---- back-drilled vias: the back drill (drill + oversize) to copper of other nets, on the layers it cuts
+    bd_lim, bd_over = lim("backdrill_to_copper_mm"), fabr.get("backdrill_oversize_mm")
+    n_bd = 0
+    if bd_lim is not None and len(V["x"]):
+        for k, v in enumerate(b.snap["vias"]):
+            bd = v.get("backdrill") or {}
+            cut = []
+            if bd.get("bottom_to") in b.layers:
+                cut += list(range(b.layers.index(bd["bottom_to"]) + 1, L))
+            if bd.get("top_to") in b.layers:
+                cut += list(range(0, b.layers.index(bd["top_to"])))
+            if not cut:
+                continue
+            n_bd += 1
+            r_bd = (float(V["drill"][k]) + (bd_over if bd_over is not None else 0.0)) / 2
+            for l in cut:
+                if l not in cu:
+                    cu[l] = exact.Copper(b, l)
+                m = cu[l].clearance(V["x"][k], V["y"][k], V["x"][k], V["y"][k], r_bd, int(V["net"][k]), bd_lim + 0.01)
+                if m is None or m[1] >= bd_lim - exact.TOL:
+                    continue
+                agg.add(("backdrill", b.layers[l]), "error", m[1], f"back-drilled via: the {2 * r_bd:g} mm back drill (drill + {bd_over or 0:g} mm, "
+                        f"{fabr.src('backdrill_oversize_mm') if bd_over is not None else 'no oversize published'}) passes {max(m[1], 0):.3f} mm from "
+                        f"copper of {b.net_names[m[2]]} on {b.layers[l]}, below {bd_lim:g} mm ({fabr.src('backdrill_to_copper_mm')})",
+                        V["x"][k], V["y"][k], net=b.net_names[V["net"][k]], layer=b.layers[l], limit=bd_lim, unit="mm",
+                        basis=fabr.src("backdrill_to_copper_mm"), kind="backdrill")
     metrics["board"] = {"thickness_mm": round(t, 3), "holes": int(len(H)),
-                        "aspect_ratio": round(t / float(plated.min()), 1) if len(plated) else None}
+                        "aspect_ratio": round(t / float(th_drills.min()), 1) if len(th_drills) else None,
+                        "max_blind_aspect_ratio": round(max(micro), 2) if micro else None,
+                        "holes_per_in2": round(len(H) / area_in2, 1) if area_in2 else None, "backdrilled_vias": n_bd}
     return dict(result("fab_drill", "MF13", "Holes, annular rings and the clearances around them", {
         "tolerance_mm": exact.TOL, "hole_spacing": "centre to centre" if hs_cfg in ("centre", "center") else "wall to wall"},
         metrics, agg.findings()), checked=int(len(H)), **({"assumption": assumption} if assumption else {}))
@@ -786,6 +903,11 @@ def rule_mask_exposed(ctx, fabr, res):
             if Pm.any():
                 exposure[(p["ref"], p["num"])] = 1.0 + int((O & own & ~Pm).sum()) / float(Pm.sum())
             foreign = (lab != 0) & ~own
+            # the copper of the part's own pads is its land pattern (pads of one footprint that overlap, a
+            # no-connect pin tied into a tab), not copper of another net that strays into the opening
+            for q2 in b.pads_by_ref.get(p["ref"], []):
+                if q2 is not p and q2["poly"]:
+                    foreign &= ~geom.raster_rings(gw, _rings(q2["poly"]))
             # copper under another pad's own opening is that pad (MF4 judges the web between the two)
             for ko in np.flatnonzero((bbs[:, 0] <= x1 + reach) & (bbs[:, 2] >= x0 - reach) & (bbs[:, 1] <= y1 + reach) & (bbs[:, 3] >= y0 - reach)):
                 if ko != kq:
@@ -860,6 +982,9 @@ def rule_via_pad(ctx, fabr):
     fmin, fmax = fabr.judge("filled_via_min_mm", "via_pad"), fabr.judge("filled_via_max_mm", "via_pad")
     plug = fabr.judge("plugged_to_opening_mm", "via_pad")
     pmax = fabr.judge("plugged_via_max_mm", "via_pad")
+    # a service that does not tent vias leaves open every via KiCad would tent (unless it is filled)
+    no_tent = fabr.judge("tenting", "via_pad") is False
+    untented_by_service = set()
     agg = Agg("via_pad")
     n_pads = 0
     in_pad_vias = set()             # a via in two pads (or on both sides) counts once
@@ -907,6 +1032,9 @@ def rule_via_pad(ctx, fabr):
                             f"may be at most {pmax:g} mm ({fabr.src('plugged_via_max_mm')})", vx, vy, net=b.net_names[int(V['net'][k])],
                             layer=b.layers[li], limit=pmax, unit="mm", basis=fabr.src("plugged_via_max_mm"), kind="plug_max")
                 tented = (b.snap["vias"][k].get("tented") or [None, None])[side]
+                if no_tent and tented is not False:
+                    tented = False
+                    untented_by_service.add(k)
                 dm = _pt_rings(vx, vy, q["mask"])
                 if cv == "plugged" and plug is not None and dm - vdia / 2 < plug - TOL:
                     agg.add(("plug", p["ref"]), "warning", dm - vdia / 2, f"{p['ref']}.{p['num']}: plugged via {max(dm - vdia / 2, 0):.2f} mm "
@@ -917,7 +1045,9 @@ def rule_via_pad(ctx, fabr):
                     exp = b.snap["vias"][k].get("mask_exp") or 0.0
                     w = dm - vdia / 2 - exp
                     if w < web - TOL:
-                        agg.add(("open_via", p["ref"]), "warning", w, f"{p['ref']}.{p['num']}: untented via with "
+                        agg.add(("open_via", p["ref"]), "warning", w, f"{p['ref']}.{p['num']}: "
+                                + (f"via the {fabr.service_name} does not tent ({fabr.src('tenting')}), " if k in untented_by_service else "untented via ")
+                                + f"with "
                                 f"{'no' if w <= TOL else f'a {w:.3f} mm'} solder-mask web to the pad opening (minimum {web:g} mm, "
                                 f"{fabr.src('mask_web_mm')}): solder can run from the pad into the via", vx, vy, part=p["ref"], net=p["net"],
                                 layer=b.layers[li], limit=web, unit="mm", basis=fabr.src("mask_web_mm"), kind="open_via:" + p["ref"])
@@ -930,7 +1060,8 @@ def rule_via_pad(ctx, fabr):
     return dict(result("via_pad", "MF14", "Vias in and beside SMD pads", {"via_cover": cover, "via_cover_source": csrc,
                        "per_via": "the design's filling and plugging per via, else " + ("the board config" if cfg_cover else
                                   f"{dflt} for vias in pads (assumed) and KiCad's tenting for the others")},
-                       {"vias": {"in_pads": n_in, "cover": cover, "stated_in_design": stated, "assumed_in_pads": len(assumed_in_pad)}},
+                       {"vias": {"in_pads": n_in, "cover": cover, "stated_in_design": stated, "assumed_in_pads": len(assumed_in_pad),
+                                 "untented_by_service": len(untented_by_service) if no_tent else None}},
                        agg.findings("vias")), checked=n_pads if len(V["x"]) else 0, assumption=assumption)
 
 
@@ -1047,7 +1178,7 @@ def rule_paste(ctx, fabr):
                 assumption=assumption)
 
 
-def rule_footprint(ctx):
+def rule_footprint(ctx, fabr=None):
     """A two-pad chip land pattern whose pads are further apart than the chip's body: the part cannot
     reach both pads. The body length is the EIA nominal (the chip table holds no sourced tolerance, so
     the nominal length is the limit and the finding says so). Nothing else about the land pattern is
@@ -1055,6 +1186,7 @@ def rule_footprint(ctx):
     b = ctx.b
     agg = Agg("footprint")
     n, metrics = 0, {}
+    lpt = fabr.judge("land_pattern", "footprint") if fabr is not None else None
     for ref, fp in b.fps.items():
         pads = b.pads_by_ref.get(ref, [])
         chip = packages.chip_of(fp)
@@ -1064,6 +1196,15 @@ def rule_footprint(ctx):
         lp = packages.land_pattern(chip, pads)
         metrics[ref] = lp
         layer = pads[0]["layers"][0] if pads[0]["layers"] else ""
+        row = (lpt or {}).get("rows", {}).get(chip["code"])
+        if row:
+            L_, W_, D_, A_ = row
+            lp["assembler"] = {"L_mm": L_, "W_mm": W_, "D_mm": D_, "A_mm": A_, "span_mm": lp["span_mm"], "gap_mm": lp["gap_mm"],
+                               "pad_len_mm": round((lp["span_mm"] - lp["gap_mm"]) / 2, 3)}
+            if lp["gap_mm"] < D_ - 0.02:
+                agg.add(("land_gap", ref), "info", lp["gap_mm"], f"{ref}: {chip['code']} pads {lp['gap_mm']:.2f} mm apart; the land pattern "
+                        f"{fabr.name} follows has {D_:g} mm ({fabr.src('land_pattern')}): closer pads bridge more easily (listed, not judged)",
+                        fp["x"], fp["y"], part=ref, layer=layer, limit=D_, unit="mm", basis=fabr.src("land_pattern"), kind="land_gap:" + ref)
         lmax = chip.get("L_max") or chip["L"]
         if lp["gap_mm"] >= lmax - 1e-6:
             agg.add(("gap", ref), "error", chip["L"] - lp["gap_mm"], f"{ref}: the pads are {lp['gap_mm']:.2f} mm apart and the footprint is "
@@ -1076,11 +1217,14 @@ def rule_footprint(ctx):
 def rule_part_spacing(ctx, fabr):
     b = ctx.b
     tab = fabr.judge("part_spacing", "part_spacing")
+    agg = Agg("part_spacing")
+    extra = spacing_extras(ctx, fabr, agg)
     if not tab:
-        return dict(result("part_spacing", "MF17", "Spacing between parts", {}, {}, []), checked=0)
+        fs = agg.findings("parts closer than recommended")
+        return dict(result("part_spacing", "MF17", "Spacing between parts", {"measured": "courtyards, chips by orientation, connectors, pads to holes"},
+                           extra, fs), checked=sum(v for v in extra.values() if isinstance(v, int)))
     cls_i = {c: k for k, c in enumerate(tab["classes"])}
     reach = max(max(r) for r in tab["matrix"]) + 0.05
-    agg = Agg("part_spacing")
     parts, unknown = [], []
     no_body = 0
     for ref, fp in b.fps.items():
@@ -1133,8 +1277,8 @@ def rule_part_spacing(ctx, fabr):
                           + ". Name the class in the footprint or its library to have them judged", kind="not_classified"))
     return dict(result("part_spacing", "MF17", "Spacing between parts against the assembler's table",
                        {"measured": "outline to outline (pads and fabrication-layer body), as the assembler's diagram shows"},
-                       {"parts": {"classified": len(parts), "not_classified": len(unknown), "without_body_outline": no_body,
-                                  "pairs_judged": judged}, "not_classified": unknown}, fs),
+                       dict({"parts": {"classified": len(parts), "not_classified": len(unknown), "without_body_outline": no_body,
+                                       "pairs_judged": judged}, "not_classified": unknown}, **extra), fs),
                 checked=judged, note=f"{len(unknown)} parts not classified (listed)" if unknown else "")
 
 
@@ -1144,7 +1288,7 @@ def rule_assembly(ctx, fabr):
     placed = {ref: fp for ref, fp in b.fps.items() if not fp.get("dnp") and fp.get("placed", True) and
               any(p["kind"] == "smd" for p in b.pads_by_ref.get(ref, []))}
     sides = {s: [r for r in placed if _side(b, r) == s] for s in ("F", "B")}
-    svc = fabr.limits.get("min_package", {}).get("note", "")
+    svc = getattr(fabr, "service_name", None) or fabr.limits.get("min_package", {}).get("note", "")
     if fabr.judge("double_sided", "assembly") is False and sides["F"] and sides["B"]:
         agg.add(("sides",), "error", 0.0, f"SMD parts on both sides ({len(sides['F'])} front, {len(sides['B'])} back); the {svc} places "
                 f"one side only ({fabr.src('double_sided')})", basis=fabr.src("double_sided"), kind="sides")
@@ -1189,11 +1333,655 @@ def rule_assembly(ctx, fabr):
                         f"fiducials as necessary ({fabr.src('fiducials_required')})"
                         + ("; the edge rails it requires can carry them (order checklist)" if rails else ""),
                         layer=b.layers[0 if s == "F" else -1], basis=fabr.src("fiducials_required"), kind="fiducials:" + s)
+    # ---- fiducials: size, mask opening, distance to the board edge (the opening's edge: the keep-out), count
+    jd = lambda k: fabr.judge(k, "assembly")
+    sev_of = lambda k, hard="error": "info" if fabr.limits.get(k, {}).get("recommended") else hard
+    fd_d, fd_m, fd_e, fd_n, lp = (jd(k) for k in ("fiducial_diameter_mm", "fiducial_mask_ratio", "fiducial_to_edge_mm", "fiducial_count_min",
+                                                  "local_fiducials_pitch_mm"))
+    rails = bool(ctx.cfg["dfm"].get("edge_rails")) or bool(fabr.get("rails_required"))
+    outline = b.outline_rings()
+    fids = []
+    for s_ in ("F", "B"):
+        for r in fid[s_]:
+            pads = [p for p in b.pads_by_ref.get(r, []) if p["poly"]]
+            if not pads:
+                continue
+            p = pads[0]
+            dcu = max(p["sx"], p["sy"])
+            mk = (p.get("mask") or {}).get("F.Mask" if s_ == "F" else "B.Mask")
+            mring = _rings(mk["polys"]) if mk and mk["polys"] else None
+            dm = None
+            if mring:
+                bb_ = _bbox(mring)
+                dm = max(bb_[2] - bb_[0], bb_[3] - bb_[1])
+            de = _boundary_distance(mring or _rings(p["poly"]), outline) if outline else None
+            fids.append({"ref": r, "side": s_, "copper_mm": round(dcu, 3), "opening_mm": None if dm is None else round(dm, 3),
+                         "to_edge_mm": None if de is None else round(de, 3), "x": p["x"], "y": p["y"]})
+            if fd_d is not None:
+                lo_, hi_ = (fd_d if isinstance(fd_d, list) else [fd_d, fd_d])
+                if not (lo_ - 0.05 <= dcu <= hi_ + 0.05):
+                    agg.add(("fid_size", r), sev_of("fiducial_diameter_mm", "warning"), dcu, f"{r}: fiducial {dcu:g} mm across; "
+                            f"{fabr.name} gives {lo_:g}" + (f" to {hi_:g}" if hi_ != lo_ else "") + f" mm ({fabr.src('fiducial_diameter_mm')})",
+                            p["x"], p["y"], part=r, limit=lo_, unit="mm", basis=fabr.src("fiducial_diameter_mm"), kind="fid_size:" + r)
+            if fd_m is not None:
+                if dm is None or dm < fd_m * dcu - 0.02:
+                    agg.add(("fid_mask", r), sev_of("fiducial_mask_ratio", "warning"), dm or 0.0, f"{r}: fiducial mask opening "
+                            + ("missing" if dm is None else f"{dm:g} mm") + f" for {dcu:g} mm of copper; {fabr.name} gives {fd_m:g} x the copper "
+                            f"({fabr.src('fiducial_mask_ratio')})", p["x"], p["y"], part=r, limit=round(fd_m * dcu, 3), unit="mm",
+                            basis=fabr.src("fiducial_mask_ratio"), kind="fid_mask:" + r)
+            if fd_e is not None and de is not None and de < fd_e - 1e-3:
+                sev = sev_of("fiducial_to_edge_mm")
+                agg.add(("fid_edge", r), "info" if (rails and sev == "error") else sev, de, f"{r}: fiducial (with its mask opening) {de:.2f} mm "
+                        f"from the board edge, below {fd_e:g} mm ({fabr.src('fiducial_to_edge_mm')})"
+                        + ("; the edge rails of the order carry fiducials (order checklist)" if rails and sev == "error" else ""),
+                        p["x"], p["y"], part=r, limit=fd_e, unit="mm", basis=fabr.src("fiducial_to_edge_mm"), kind="fid_edge:" + r)
+    if fd_n is not None:
+        for s_ in ("F", "B"):
+            if sides[s_] and 0 < len(fid[s_]) < fd_n:
+                agg.add(("fid_count", s_), sev_of("fiducial_count_min", "warning"), len(fid[s_]), f"{len(fid[s_])} fiducials on the "
+                        f"{'front' if s_ == 'F' else 'back'}; {fabr.name} gives {fd_n:g} ({fabr.src('fiducial_count_min')})"
+                        + ("; the edge rails can carry them" if rails else ""), layer=b.layers[0 if s_ == "F" else -1], limit=fd_n,
+                        basis=fabr.src("fiducial_count_min"), kind="fid_count:" + s_)
+    if lp is not None:
+        for ref, fp in placed.items():
+            if packages.part_class(fp) not in ("QFP", "QFN", "BGA"):
+                continue
+            pp = packages.pin_pitch(b.pads_by_ref.get(ref, []))
+            if pp is None or pp > lp + 1e-3:
+                continue
+            bb_ = fp.get("bbox") or [fp["x"], fp["y"], fp["x"], fp["y"]]
+            near = [f_ for f_ in fids if f_["side"] == _side(b, ref) and bb_[0] - 5 <= f_["x"] <= bb_[2] + 5 and bb_[1] - 5 <= f_["y"] <= bb_[3] + 5]
+            if len(near) < 2:
+                agg.add(("local_fid", ref), sev_of("local_fiducials_pitch_mm", "warning"), len(near), f"{ref}: {pp:.2f} mm pitch "
+                        f"{packages.part_class(fp)} with {len(near)} local fiducials within 5 mm of it; {fabr.name} gives two, diagonally "
+                        f"({fabr.src('local_fiducials_pitch_mm')})", fp["x"], fp["y"], part=ref, limit=2, basis=fabr.src("local_fiducials_pitch_mm"),
+                        kind="local_fid:" + ref)
+    if jd("one_side_leadless"):
+        lead = {s_: [(r, b.fps[r]) for r in sides[s_] if packages.part_class(b.fps[r]) in ("BGA", "QFN")] for s_ in ("F", "B")}
+        for ra, fa in lead["F"]:
+            ba = fa.get("bbox")
+            for rb, fb in lead["B"]:
+                bb2 = fb.get("bbox")
+                if ba and bb2 and ba[0] < bb2[2] and bb2[0] < ba[2] and ba[1] < bb2[3] and bb2[1] < ba[3]:
+                    agg.add(("leadless", ra, rb), sev_of("one_side_leadless", "warning"), 0.0, f"{ra} (front) and {rb} (back): leadless "
+                            f"packages one above the other; {fabr.name} advises against it: X-ray inspection and rework ({fabr.src('one_side_leadless')})",
+                            fa["x"], fa["y"], part=ra, basis=fabr.src("one_side_leadless"), kind=f"leadless:{ra}/{rb}")
     metrics = {"board": {"smd_parts_front": len(sides["F"]), "smd_parts_back": len(sides["B"]), "fiducials_front": len(fid["F"]),
                          "fiducials_back": len(fid["B"]), "tightest_pitch_mm": None if tight is None else round(tight, 3),
-                         "rails_required": fabr.get("rails_required"), "no_fiducials_on": no_fid}}
+                         "rails_required": fabr.get("rails_required"), "no_fiducials_on": no_fid}, "fiducials": fids}
     return dict(result("assembly", "MF18", "What the assembly service accepts", {"service": svc}, metrics, agg.findings("parts")),
                 checked=len(placed))
+
+
+# ------------------------------------------------------------------------------------------------
+# MF22 / MF23 / MF24 / MF25: the service, the silkscreen, parts at the board edge, thermal reliefs
+
+def _boundary_distance(a_rings, b_rings):
+    """Distance between the boundaries of two sets of rings (a part inside the board outline is not 0)."""
+    A = [np.asarray(r, dtype=float) for r in a_rings if len(r) >= 2]
+    B = [np.asarray(r, dtype=float) for r in b_rings if len(r) >= 2]
+    if not A or not B:
+        return float("inf")
+    sa, sb = geom.ring_segments(A), geom.ring_segments(B)
+    pa, pb = np.vstack(A), np.vstack(B)
+    d1 = min(float(geom.point_seg_dist(x, y, sb[:, 0], sb[:, 1], sb[:, 2], sb[:, 3]).min()) for x, y in pa)
+    d2 = min(float(geom.point_seg_dist(x, y, sa[:, 0], sa[:, 1], sa[:, 2], sa[:, 3]).min()) for x, y in pb)
+    return min(d1, d2)
+
+
+def _board_area_mm2(rings):
+    if not rings:
+        return 0.0
+    outer = max(rings, key=lambda r: abs(geom.ring_area(r)))
+    return 2 * abs(geom.ring_area(outer)) - sum(abs(geom.ring_area(r)) for r in rings)
+
+
+NOT_ASSEMBLED = ("FIDUCIAL", "MOUNTINGHOLE", "MOUNTING_HOLE", "TESTPOINT", "TEST_POINT", "LOGO", "NETTIE", "NET_TIE")
+
+
+def _assembled(b):
+    """Footprints that are parts the assembler places: placed, fitted, not a fiducial, hole, test point or logo."""
+    out = {}
+    for ref, fp in b.fps.items():
+        name = (fp.get("fpid") or "").upper()
+        if fp.get("dnp") or not fp.get("placed", True) or fp.get("board_only") or any(k in name for k in NOT_ASSEMBLED):
+            continue
+        if re.match(r"(FID|FD|MH|TP|H)\d", ref or "") or not b.pads_by_ref.get(ref):
+            continue
+        out[ref] = fp
+    return out
+
+
+def _is_connector(fp):
+    lib = (fp.get("fpid") or "").upper()
+    return lib.startswith("CONNECTOR") or bool(re.match(r"(J|P|CN|X)\d", fp.get("ref") or "")) and not packages.chip_of(fp)
+
+
+def _part_rings(b, ref, fp, body=True):
+    rings = [r for p in b.pads_by_ref.get(ref, []) if p["poly"] for r in _rings(p["poly"])]
+    if body and fp.get("body"):
+        rings.append(fp["body"])
+    return rings
+
+
+def rule_service(ctx, fabr):
+    """MF22: the board against what the chosen service builds: layer count, size and area, blind and buried
+    vias, IPC class, through-hole parts, BGA geometry. A board outside it needs another service."""
+    b = ctx.b
+    lim = lambda k: fabr.judge(k, "service")
+    agg = Agg("service")
+    svc = fabr.service_name or "the fabricator"
+    n = len(b.layers)
+    metrics = {"service": fabr.service, "service_name": svc, "ipc_class": fabr.ipc_class, "layers": n}
+    checked = 0
+    mx = lim("max_layers")
+    if mx is not None:
+        checked += 1
+        if n > mx:
+            agg.add(("layers",), "error", -n, f"{n} copper layers; the {svc} builds up to {mx} ({fabr.src('max_layers')})", limit=mx, unit="layers",
+                    basis=fabr.src("max_layers"), kind="layers")
+    lc = lim("layer_counts")
+    if lc:
+        checked += 1
+        if n not in lc:
+            agg.add(("layer_counts",), "error", -n, f"{n} copper layers; the {svc} builds {', '.join(map(str, lc))} layers ({fabr.src('layer_counts')})",
+                    unit="layers", basis=fabr.src("layer_counts"), kind="layer_counts")
+    outline = b.outline_rings()
+    if outline:
+        pts = np.vstack([np.asarray(r, float) for r in outline])
+        w, h = float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1]))
+        area = _board_area_mm2(outline)
+        metrics.update(size_mm=[round(w, 2), round(h, 2)], area_mm2=round(area, 1))
+        ms = lim("max_size_mm")
+        if ms:
+            checked += 1
+            if max(w, h) > max(ms) + 1e-3 or min(w, h) > min(ms) + 1e-3:
+                agg.add(("size",), "error", -max(w, h), f"board {w:.1f} x {h:.1f} mm does not fit the {svc}'s {ms[0]:g} x {ms[1]:g} mm "
+                        f"({fabr.src('max_size_mm')})", limit=max(ms), unit="mm", basis=fabr.src("max_size_mm"), kind="size")
+        mn = lim("min_size_mm")
+        if mn is not None:
+            checked += 1
+            if min(w, h) < mn - 1e-3:
+                agg.add(("min_size",), "error", min(w, h), f"board {w:.1f} x {h:.1f} mm, below the {svc}'s {mn:g} mm minimum "
+                        f"({fabr.src('min_size_mm')}): order it in a panel", limit=mn, unit="mm", basis=fabr.src("min_size_mm"), kind="min_size")
+        ma = lim("max_area_mm2")
+        if ma is not None:
+            checked += 1
+            if area > ma + 1e-3:
+                agg.add(("area",), "error", -area, f"board area {area / 645.16:.1f} sq in, above the {svc}'s {ma / 645.16:.0f} sq in "
+                        f"({fabr.src('max_area_mm2')})", limit=ma, unit="mm2", basis=fabr.src("max_area_mm2"), kind="area")
+    V = b.vias
+    bb = lim("blind_buried")
+    if bb is False:
+        checked += 1
+        nb = int(np.sum((V["top"] != 0) | (V["bot"] != n - 1))) if len(V["x"]) else 0
+        metrics["blind_buried_vias"] = nb
+        if nb:
+            k = int(np.flatnonzero((V["top"] != 0) | (V["bot"] != n - 1))[0])
+            agg.add(("blind",), "error", -nb, f"{nb} blind, buried or micro vias; the {svc} makes through vias only ({fabr.src('blind_buried')})",
+                    V["x"][k], V["y"][k], n=nb, basis=fabr.src("blind_buried"), kind="blind_buried")
+    cls = lim("ipc_classes")
+    if cls:
+        checked += 1
+        if fabr.ipc_class not in cls:
+            agg.add(("class",), "error", -fabr.ipc_class, f"the board is to be built to IPC class {fabr.ipc_class} ([dfm] ipc_class); the {svc} "
+                    f"builds class {', '.join(map(str, cls))} ({fabr.src('ipc_classes')})", basis=fabr.src("ipc_classes"), kind="ipc_class")
+    parts = _assembled(b)
+    mt = lim("max_tht_parts")
+    tht = [r for r in parts if any(p["kind"] == "pth" for p in b.pads_by_ref.get(r, []))]
+    metrics["tht_parts"] = len(tht)
+    if mt is not None:
+        checked += 1
+        if len(tht) > mt:
+            agg.add(("tht",), "error", -len(tht), f"{len(tht)} through-hole parts ({_few(tht, 6)}); the {svc} assembles at most {mt} "
+                    f"({fabr.src('max_tht_parts')})", limit=mt, unit="parts", basis=fabr.src("max_tht_parts"), kind="tht_parts")
+    if lim("bga_one_pitch"):
+        for ref, fp in parts.items():
+            if packages.part_class(fp) != "BGA":
+                continue
+            pads = [p for p in b.pads_by_ref.get(ref, []) if p["kind"] == "smd" and p["poly"]]
+            if len(pads) < 9:
+                continue
+            checked += 1
+            sizes = sorted({round(min(p["sx"], p["sy"]), 3) for p in pads})
+            xy = np.array([(p["x"], p["y"]) for p in pads])
+            nn = cKDTree(xy).query(xy, k=2)[0][:, 1]
+            pitches = sorted({round(float(v), 2) for v in nn})
+            if len(sizes) > 1 or len(pitches) > 1:
+                agg.add(("bga", ref), "error", 0.0, f"{ref}: BGA with {len(sizes)} pad sizes ({', '.join(f'{s_:g}' for s_ in sizes[:4])} mm) and "
+                        f"{len(pitches)} pitches ({', '.join(f'{p_:g}' for p_ in pitches[:4])} mm); the {svc} takes one of each "
+                        f"({fabr.src('bga_one_pitch')})", fp["x"], fp["y"], part=ref, basis=fabr.src("bga_one_pitch"), kind="bga_geometry:" + ref)
+    return dict(result("service", "MF22", "What the fabricator's service builds", {"service": svc, "ipc_class": fabr.ipc_class},
+                       metrics, agg.findings()), checked=checked)
+
+
+def rule_silk(ctx, fabr):
+    """MF23: the silkscreen: line width, text height, distance to pad openings, silk over holes. Silk does not
+    change what the board does, so its findings warn; the fabricator clips silk at the openings anyway."""
+    b = ctx.b
+    lim = lambda k: fabr.judge(k, "silk")
+    lw, th, tp = lim("silk_line_min_mm"), lim("silk_text_height_min_mm"), lim("silk_to_pad_mm")
+    silk = b.snap.get("silk")
+    if silk is None:
+        return dict(result("silk", "MF23", "Silkscreen", {}, {}, []), checked=0,
+                    unchecked="the board reading has no silkscreen (an older cached reading): run again after clearing the cache")
+    if lw is None and th is None and tp is None:
+        return dict(result("silk", "MF23", "Silkscreen", {}, {}, []), checked=0)
+    agg = Agg("silk")
+    who_of = {}                                   # (kind, layer) -> the parts (or "board") it concerns
+    g = b.grid()
+    res = g.res
+    dist, inhole = {}, {}
+    for side, mname in (("F", "F.Mask"), ("B", "B.Mask")):
+        op = np.zeros(g.shape, bool)
+        for p in b.pads:
+            m = p.get("mask", {}).get(mname)
+            if m and m["polys"]:
+                geom.raster_rings(g, _rings(m["polys"]), op)
+        dist[side] = ndimage.distance_transform_edt(~op) * res if op.any() else None
+    hole = np.zeros(g.shape, bool)
+    for v in b.snap["vias"]:
+        geom.raster_capsule(g, hole, v["x"], v["y"], v["x"], v["y"], v["drill"] / 2)
+    for p in b.pads:
+        if p["kind"] in ("pth", "npth") and p.get("drill", 0) > 0:
+            geom.raster_capsule(g, hole, p["x"], p["y"], p["x"], p["y"], min(p["drill"], p.get("drill_y") or p["drill"]) / 2)
+    n_items = 0
+    for it in silk:
+        side = "B" if it["layer"].startswith("B.") else "F"
+        who = it.get("ref") or "board"
+        n_items += 1
+        strokes = [s_ for s_ in it["segs"]] + [a[:5] for a in it["arcs"]]
+        # filled shapes and text drawn as polygons (pcbnew's glyphs): their edges, for distances and holes
+        edges = [[r_[k][0], r_[k][1], r_[(k + 1) % len(r_)][0], r_[(k + 1) % len(r_)][1], 0.0]
+                 for pl in it["polys"] for r_ in pl if len(r_) >= 2 for k in range(len(r_))]
+        if lw is not None:
+            ws = [s_[4] for s_ in strokes if s_[4] > 0]
+            if it.get("text") is not None and it.get("thickness"):
+                ws = [it["thickness"]]
+            if ws and min(ws) < lw - 1e-6:
+                x0, y0 = (it.get("x"), it.get("y")) if it.get("x") is not None else ((strokes or edges)[0][0], (strokes or edges)[0][1])
+                who_of.setdefault(("width", it["layer"]), set()).add(who) or agg.add(("width", it["layer"]), "warning", min(ws), f"{who}: silkscreen {'text' if it.get('text') is not None else 'line'} "
+                        f"{min(ws):.3f} mm wide on {it['layer']}, below the {lw:g} mm the fabricator prints ({fabr.src('silk_line_min_mm')})",
+                        x0, y0, part="" if who == "board" else who, layer=b.layers[0 if side == "F" else -1], silk_layer=it["layer"], limit=lw, unit="mm", basis=fabr.src("silk_line_min_mm"), kind="silk_width")
+        if th is not None and it.get("text") is not None and it.get("text_h") and it["text_h"] < th - 1e-6:
+            who_of.setdefault(("height", it["layer"]), set()).add(who) or agg.add(("height", it["layer"]), "warning", it["text_h"], f"{who}: silkscreen text \"{str(it['text'])[:20]}\" {it['text_h']:.2f} mm "
+                    f"high on {it['layer']}, below {th:g} mm ({fabr.src('silk_text_height_min_mm')})", it.get("x"), it.get("y"),
+                    part="" if who == "board" else who, layer=b.layers[0 if side == "F" else -1], silk_layer=it["layer"], limit=th, unit="mm", basis=fabr.src("silk_text_height_min_mm"), kind="silk_height")
+        D = dist.get(side)
+        worst, at, over_hole = None, None, None
+        for s_ in strokes + edges:
+            xs, ys, _ = geom.sample_segment(s_[0], s_[1], s_[2], s_[3], res / 2)
+            hh = g.sample(hole, xs, ys)
+            if hh.any() and over_hole is None:
+                k = int(np.flatnonzero(hh)[0])
+                over_hole = (float(xs[k]), float(ys[k]))
+            if D is not None and tp is not None:
+                d = g.sample(D, xs, ys, fill=1e9) - s_[4] / 2 - res / 2
+                k = int(np.argmin(d))
+                if worst is None or d[k] < worst:
+                    worst, at = float(d[k]), (float(xs[k]), float(ys[k]))
+        if worst is not None and worst < tp - res:
+            who_of.setdefault(("to_pad", it["layer"]), set()).add(who) or agg.add(("to_pad", it["layer"]), "warning", worst, f"{who}: silkscreen {'on' if worst <= 0 else f'{worst:.3f} mm from'} a pad's mask "
+                    f"opening on {it['layer']}, closer than {tp:g} mm ({fabr.src('silk_to_pad_mm')}; measured on a {res * 1000:g} um raster): the "
+                    f"fabricator clips it", at[0], at[1], part="" if who == "board" else who, layer=b.layers[0 if side == "F" else -1], silk_layer=it["layer"], limit=tp, unit="mm", basis=fabr.src("silk_to_pad_mm"),
+                    kind="silk_to_pad")
+        if over_hole:
+            who_of.setdefault(("hole", it["layer"]), set()).add(who) or agg.add(("hole", it["layer"]), "warning", 0.0, f"{who}: silkscreen over a drilled hole on {it['layer']}: it will not print there",
+                    over_hole[0], over_hole[1], part="" if who == "board" else who, layer=b.layers[0 if side == "F" else -1], silk_layer=it["layer"], basis="geometry", kind="silk_hole")
+    fs = agg.findings("silkscreen items")
+    for f in fs:
+        k = next((kk for kk in who_of if f"silk_{kk[0]}" == f.get("kind") or (kk[0] == "hole" and f.get("kind") == "silk_hole")), None)
+        parts = sorted(x for x in who_of.get((k[0], f.get("silk_layer")), set()) if x != "board") if k else []
+        if parts:
+            f["msg"] += f"; parts: {_few(parts, 8)}"
+            f["parts"] = parts
+    return dict(result("silk", "MF23", "Silkscreen", {"line_min_mm": lw, "text_height_min_mm": th, "to_pad_mm": tp, "raster_mm": res},
+                       {"items": n_items, "by_kind": {f"{k[0]} {k[1]}": len(v) for k, v in who_of.items()}}, fs), checked=n_items)
+
+
+def rule_part_edge(ctx, fabr):
+    """MF24: parts near the board edge, and fiducials. A published minimum (JLCPCB: body to edge) is a rule,
+    met by edge rails when the order has them; a recommended table (Sierra, by part size) is listed."""
+    b, cfg = ctx.b, ctx.cfg
+    outline = b.outline_rings()
+    pe = fabr.judge("part_to_edge_mm", "part_edge")
+    tab = fabr.judge("part_to_edge", "part_edge")
+    rails = bool(cfg["dfm"].get("edge_rails")) or bool(fabr.get("rails_required"))
+    agg = Agg("part_edge")
+    if not outline or (pe is None and not tab):
+        return dict(result("part_edge", "MF24", "Parts near the board edge", {}, {}, []), checked=0)
+    parts = _assembled(b)
+    rows = (tab or {}).get("rows", {})
+    n = 0
+    for ref, fp in parts.items():
+        body = [fp["body"]] if fp.get("body") else _part_rings(b, ref, fp, body=False)
+        outer = _part_rings(b, ref, fp)
+        if not outer:
+            continue
+        n += 1
+        if pe is not None:
+            d = _boundary_distance(body, outline)
+            if d < pe - 1e-3:
+                agg.add(("edge", ref), "info" if rails else "error", d,
+                        f"{ref}: body {d:.2f} mm from the board edge, below {pe:g} mm ({fabr.src('part_to_edge_mm')})"
+                        + ("; the edge rails of the order carry it (order checklist)" if rails else "; add edge rails or move it"),
+                        fp["x"], fp["y"], part=ref, limit=pe, unit="mm", basis=fabr.src("part_to_edge_mm"), kind="part_edge:" + ref)
+        if rows:
+            d = _boundary_distance(outer, outline)
+            bb = _bbox(outer)
+            big = _is_connector(fp) or packages.part_class(fp) == "BGA" or max(bb[2] - bb[0], bb[3] - bb[1]) >= 10.0
+            size = "large" if big else "small"
+            limit = rows.get(size)
+            if limit is not None and d < limit - 1e-3:
+                agg.add(("edge_rec", ref), "info", d, f"{ref}: {d:.2f} mm from the board edge (pads and body); {fabr.name} recommends {limit:g} mm "
+                        f"for {size} parts ({fabr.src('part_to_edge')}; 'large' read as connectors, BGAs and parts 10 mm or more across)",
+                        fp["x"], fp["y"], part=ref, limit=limit, unit="mm", basis=fabr.src("part_to_edge"), kind="part_edge_rec:" + ref)
+    return dict(result("part_edge", "MF24", "Parts near the board edge", {"part_to_edge_mm": pe, "edge_rails": rails},
+                       {"parts": n}, agg.findings("parts")), checked=n)
+
+
+def rank_thermal(ctx, fabr):
+    """MF25: how each pad joins a pour of its own net: solid, or the number and width of its thermal spokes.
+    Measured on the zone fill in a band just outside the pad. A ranking: the fabricator's advice (spoke
+    count, spoke width against the pad) is shown, not judged."""
+    try:                                  # shapely comes with the file parsers (deps/parsers-site)
+        from .parse import use
+        use()
+        from shapely import geometry as sg, ops as so
+    except Exception:
+        sg = so = None
+    b = ctx.b
+    res = 0.02
+    band = 0.08
+    polys, raw = {}, {}
+    for z in b.snap.get("zones", []):
+        if z.get("rule_area") or not z.get("net"):
+            continue
+        raw.setdefault((z["net"], z["layer"]), []).extend(_rings(z["polys"]))
+        for poly in z["polys"]:
+            if sg is not None and poly and len(poly[0]) >= 3:
+                polys.setdefault((z["net"], z["layer"]), []).append(sg.Polygon(poly[0], [r for r in poly[1:] if len(r) >= 3]).buffer(0))
+    by = {k: so.unary_union(v) for k, v in polys.items()} if sg is not None else {k: True for k in raw}
+    rows = []
+    for p in b.pads:
+        if not p["poly"] or not p.get("net"):
+            continue
+        for ln in p["layers"]:
+            zg = by.get((p["net"], ln))
+            if zg is None:
+                continue
+            pr = _rings((p.get("layer_poly") or {}).get(ln) or p["poly"])
+            x0, y0, x1, y1 = _bbox(pr)
+            m_ = band + 0.05
+            if sg is None:
+                zr = raw[(p["net"], ln)]
+            else:
+                clip = zg.intersection(sg.box(x0 - m_, y0 - m_, x1 + m_, y1 + m_))
+                if clip.is_empty:
+                    continue
+                zr = [list(g_.exterior.coords) for g_ in getattr(clip, "geoms", [clip]) if g_.geom_type == "Polygon"] + \
+                     [list(h_.coords) for g_ in getattr(clip, "geoms", [clip]) if g_.geom_type == "Polygon" for h_ in g_.interiors]
+            if not zr:
+                continue
+            gw = geom.window_grid(x0 - m_, y0 - m_, x1 + m_, y1 + m_, res)
+            pad = geom.raster_rings(gw, pr)
+            if not pad.any():
+                continue
+            d = ndimage.distance_transform_edt(~pad) * res
+            ring = (d > res) & (d <= band)
+            if not ring.any():
+                continue
+            zone = geom.raster_rings(gw, zr)
+            cov = ring & zone
+            share = float(cov.sum()) / float(ring.sum())
+            if share < 0.02:
+                continue
+            lbl, nsp = ndimage.label(cov, structure=np.ones((3, 3), bool))
+            dia = min(p["sx"], p["sy"])
+            if share > 0.85:
+                kind, spokes, sw = "solid", None, None
+            else:
+                kind = "spokes"
+                spokes = nsp
+                widths = ndimage.sum(cov, lbl, np.arange(1, nsp + 1)) * res * res / max(band - res, res)
+                sw = round(float(np.median(widths)), 3) if nsp else None
+            rows.append({"ref": p["ref"], "pad": p["num"], "layer": ln, "net": p["net"], "kind": p["kind"], "connection": kind,
+                         "spokes": spokes, "spoke_mm": sw, "pad_mm": round(dia, 3), "spoke_over_pad": round(sw / dia, 2) if sw and dia else None,
+                         "x": p["x"], "y": p["y"]})
+    # harder to solder first: through-hole pads joined solid, then fewer and narrower spokes
+    rows.sort(key=lambda r: (r["kind"] != "pth", r["connection"] != "solid", r["spokes"] or 0, r["spoke_mm"] or 0))
+    gs, gr = fabr.get("guide:thermal_spokes_min"), fabr.get("guide:thermal_spoke_ratio")
+    summ = {"pads_on_pours": len(rows), "solid_tht": sum(1 for r in rows if r["kind"] == "pth" and r["connection"] == "solid"),
+            "solid_smd": sum(1 for r in rows if r["kind"] == "smd" and r["connection"] == "solid")}
+    if gs:
+        summ["fewer_spokes_than_guide"] = sum(1 for r in rows if r["connection"] == "spokes" and r["spokes"] < gs)
+    if gr:
+        summ["spoke_ratio_outside_guide"] = sum(1 for r in rows if r["spoke_over_pad"] is not None and not (gr[0] - 0.01 <= r["spoke_over_pad"] <= gr[1] + 0.01))
+    return {"rule": "thermal_relief", "spec": "MF25", "title": "How pads join the pours of their net (thermal reliefs)",
+            "params": {"band_mm": band, "raster_mm": res, "guide_spokes_min": gs, "guide_spoke_over_pad": gr,
+                       "guide_source": fabr.src("guide:thermal_spokes_min") if gs else None},
+            "findings": [], "rows": rows[:400], "summary": summ}
+
+
+def _part_kind(fp):
+    """The class of a part in the courtyard table: BGA, connector, crystal, can (an electrolytic can), small (below 0603), else default."""
+    name = (fp.get("fpid") or "").upper()
+    ref = fp.get("ref") or ""
+    if packages.part_class(fp) == "BGA":
+        return "BGA"
+    if _is_connector(fp):
+        return "connector"
+    if name.startswith("CRYSTAL") or re.match(r"(Y|X)\d", ref):
+        return "crystal"
+    if "CP_ELEC" in name or "ELEC" in name and name.startswith("CAPACITOR"):
+        return "can"
+    chip = packages.chip_of(fp)
+    if chip and packages.size_rank(chip["code"]) < packages.size_rank("0603"):
+        return "small"
+    return "default"
+
+
+def spacing_extras(ctx, fabr, agg):
+    """The assembler's further recommendations (listed, never judged): courtyard gaps by part class, chip to
+    chip by orientation, through-hole connectors, pads near holes. Returns metrics."""
+    b = ctx.b
+    parts = _assembled(b)
+    metrics = {}
+    cg = fabr.judge("courtyard_gap", "part_spacing")
+    if cg:
+        rows = cg["rows"]
+        P = [(ref, fp, fp["courtyard"], _bbox(fp["courtyard"]), _side(b, ref)) for ref, fp in parts.items() if fp.get("courtyard")]
+        P.sort(key=lambda q: q[3][0])
+        reach = max(rows.values()) + 0.01
+        pairs = 0
+        for i, (ra, fa, ca, ba, sa) in enumerate(P):
+            ka = _part_kind(fa)
+            for rb, fb, cb, bb_, sb in P[i + 1:]:
+                if bb_[0] > ba[2] + reach:
+                    break
+                if sa != sb or bb_[1] > ba[3] + reach or bb_[3] < ba[1] - reach:
+                    continue
+                kb = _part_kind(fb)
+                limit = max(rows.get(ka, rows["default"]), rows.get(kb, rows["default"]))
+                d = geom.rings_distance(ca, cb)
+                pairs += 1
+                if d < limit - TOL:
+                    big = ra if limit == rows.get(ka, rows["default"]) else rb
+                    agg.add(("courtyard", big), "info", d, f"{ra} ({ka}) and {rb} ({kb}): courtyards {'overlap' if d <= 0 else f'{d:.2f} mm apart'}; "
+                            f"{fabr.name} recommends {limit:g} mm ({fabr.src('courtyard_gap')}; listed, not judged)",
+                            (fa["x"] + fb["x"]) / 2, (fa["y"] + fb["y"]) / 2, part=ra, limit=limit, unit="mm",
+                            basis=fabr.src("courtyard_gap"), kind="courtyard:" + big)
+        metrics["courtyard_pairs"] = pairs
+    cs = fabr.judge("chip_spacing", "part_spacing")
+    if cs:
+        ci = {c: k for k, c in enumerate(cs["classes"])}
+        chips = []
+        for ref, fp in parts.items():
+            ch = packages.chip_of(fp)
+            pads = [p for p in b.pads_by_ref.get(ref, []) if p["kind"] == "smd" and p["poly"]]
+            if not ch or ch["code"] not in ci or len(pads) != 2:
+                continue
+            u = np.array([pads[1]["x"] - pads[0]["x"], pads[1]["y"] - pads[0]["y"]])
+            u = u / (np.hypot(*u) or 1.0)
+            body = [fp["body"]] if fp.get("body") else [r for p in pads for r in _rings(p["poly"])]
+            chips.append({"ref": ref, "code": ch["code"], "u": u, "c": np.array([fp["x"], fp["y"]]), "pads": [_rings(p["poly"]) for p in pads],
+                          "body": body, "side": _side(b, ref)})
+        if chips:
+            tree = cKDTree(np.array([c["c"] for c in chips]))
+            reach = 6.0
+            n_ = 0
+            for i, j in tree.query_pairs(reach):
+                A, B = chips[i], chips[j]
+                if A["side"] != B["side"]:
+                    continue
+                dot = abs(float(A["u"] @ B["u"]))
+                delta = B["c"] - A["c"]
+                if dot > 0.9:
+                    along = abs(float(delta @ A["u"]))
+                    across = abs(float(delta[0] * A["u"][1] - delta[1] * A["u"][0]))
+                    how = 0 if along > across else 2
+                elif dot < 0.3:
+                    how = 1
+                else:
+                    continue
+                if how == 0:
+                    d = min(geom.rings_distance(pa, pb) for pa in A["pads"] for pb in B["pads"])
+                elif how == 2:
+                    d = geom.rings_distance(A["body"], B["body"])
+                else:
+                    d = min(min(geom.rings_distance(pa, B["body"]) for pa in A["pads"]), min(geom.rings_distance(pb, A["body"]) for pb in B["pads"]))
+                limit = cs["matrix"][ci[A["code"]]][ci[B["code"]]][how]
+                n_ += 1
+                if d < limit - TOL:
+                    what = ("in line, pad end to pad end", "at right angles, pad end to the other's body or pad", "side by side, body to body")[how]
+                    agg.add(("chip", A["ref"], B["ref"]), "info", d, f"{A['ref']} ({A['code']}) and {B['ref']} ({B['code']}): {d:.2f} mm apart {what}; "
+                            f"{fabr.name} recommends {limit:g} mm ({fabr.src('chip_spacing')}; listed, not judged)",
+                            float((A["c"][0] + B["c"][0]) / 2), float((A["c"][1] + B["c"][1]) / 2), part=A["ref"], limit=limit, unit="mm",
+                            basis=fabr.src("chip_spacing"), kind=f"chip:{A['ref']}/{B['ref']}")
+            metrics["chip_pairs"] = n_
+    cn = fabr.judge("connector_spacing", "part_spacing")
+    if cn:
+        rows = cn["rows"]
+        tht = {r: fp for r, fp in parts.items() if any(p["kind"] == "pth" for p in b.pads_by_ref.get(r, []))}
+        conns = {r: fp for r, fp in parts.items() if _is_connector(fp)}
+        n_ = 0
+        for ra, fa in conns.items():
+            va = "vertical" if "VERTICAL" in (fa.get("fpid") or "").upper() else "horizontal" if "HORIZONTAL" in (fa.get("fpid") or "").upper() else None
+            smt = ra not in tht
+            for rb, fb in parts.items():
+                if rb == ra or math.hypot(fa["x"] - fb["x"], fa["y"] - fb["y"]) > 40:
+                    continue
+                if smt:
+                    if rb not in tht:
+                        continue
+                    key = "smt_connector_pth"
+                elif rb in conns and rb in tht:
+                    if rb < ra:
+                        continue
+                    vb = "vertical" if "VERTICAL" in (fb.get("fpid") or "").upper() else "horizontal" if "HORIZONTAL" in (fb.get("fpid") or "").upper() else None
+                    if va is None or vb is None:
+                        continue
+                    key = "vertical_vertical" if va == vb == "vertical" else "horizontal_vertical" if {va, vb} == {"vertical", "horizontal"} else None
+                    if key is None:
+                        continue
+                elif rb in tht:
+                    key = "connector_tht"
+                else:
+                    continue
+                limit = rows.get(key)
+                if limit is None:
+                    continue
+                n_ += 1
+                d = geom.rings_distance(_part_rings(b, ra, fa), _part_rings(b, rb, fb))
+                if d < limit - TOL:
+                    agg.add(("conn", ra, rb), "info", d, f"{ra} and {rb}: {d:.2f} mm apart (pads and body); {fabr.name} recommends {limit:g} mm "
+                            f"({key.replace('_', ' ')}, {fabr.src('connector_spacing')}; listed, not judged)", fa["x"], fa["y"], part=ra,
+                            limit=limit, unit="mm", basis=fabr.src("connector_spacing"), kind=f"connector:{ra}/{rb}")
+        metrics["connector_pairs"] = n_
+    hw, hr = fabr.judge("part_to_hole_wall_mm", "part_spacing"), fabr.judge("part_to_ring_mm", "part_spacing")
+    if hw is not None or hr is not None:
+        holes = [(v["x"], v["y"], v["drill"] / 2, v["d"] / 2, None) for v in b.snap["vias"]]
+        holes += [(p["x"], p["y"], min(p["drill"], p.get("drill_y") or p["drill"]) / 2, max(p["sx"], p["sy"]) / 2, p["ref"])
+                  for p in b.pads if p["kind"] in ("pth", "npth") and p.get("drill", 0) > 0]
+        if holes:
+            tree = cKDTree(np.array([(h[0], h[1]) for h in holes]))
+            n_ = 0
+            for ref, fp in parts.items():
+                for p in b.pads_by_ref.get(ref, []):
+                    if p["kind"] != "smd" or not p["poly"]:
+                        continue
+                    rings = _rings(p["poly"])
+                    x0, y0, x1, y1 = _bbox(rings)
+                    rad = math.hypot(x1 - x0, y1 - y0) / 2 + 1.0
+                    for k in tree.query_ball_point(((x0 + x1) / 2, (y0 + y1) / 2), rad):
+                        hx, hy, r, ring_r, owner = holes[k]
+                        if owner == ref:
+                            continue
+                        dc = _pt_rings(hx, hy, rings)
+                        if dc <= r:                                     # a via in the pad: via_pad judges it
+                            continue
+                        n_ += 1
+                        for limit, key, val, what in ((hw, "part_to_hole_wall_mm", dc - r, "hole wall"), (hr, "part_to_ring_mm", dc - ring_r, "annular ring")):
+                            if limit is not None and val < limit - TOL:
+                                agg.add(("hole", ref, key), "info", val, f"{ref}.{p['num']}: pad {max(val, 0):.3f} mm from a {what}, below the {limit:g} mm "
+                                        f"{fabr.name} recommends ({fabr.src(key)}; listed, not judged)", hx, hy, part=ref, limit=limit, unit="mm",
+                                        basis=fabr.src(key), kind=f"part_hole:{ref}:{key}")
+            metrics["pad_hole_pairs"] = n_
+    return metrics
+
+
+def _ipc356_match(b, path, dx, dy, fs, metrics, supplied):
+    """An IPC-D-356 netlist against the board: every record's pad (part and pin) on the net the board gives
+    it. Net names longer than the 14 columns are read through the file's NNAME aliases, or compared on
+    their first 14 characters; "N/C" is a pad without a net. Returns 1 when the file was compared."""
+    try:
+        lines = open(path, encoding="latin-1").read().splitlines()
+    except OSError as e:
+        fs.append(finding("output_match", "warning", f"{os.path.basename(path)} could not be read ({e})", kind="unread:ipc356"))
+        return 0
+    alias = {}
+    recs = []
+    for ln in lines:
+        m = re.match(r"P\s+NNAME(\S+)\s+(.*\S)", ln)            # KiCad: "P  NNAMEM0000 FMC_GBTCLK0_M2C_N"
+        if m:
+            alias[m.group(1)] = m.group(2).strip()
+        if ln[:3] in ("317", "327") and len(ln) > 31:
+            ref, pin = ln[20:26].strip(), ln[27:31].strip()
+            if not ref or ref.upper() == "VIA" or not pin:          # vias; parts without pin numbers (fiducials)
+                continue
+            recs.append((ln[3:17].strip(), ref, pin))
+    pads = {}
+    for p in b.pads:
+        if p["ref"] and str(p["num"]).strip():
+            pads.setdefault((p["ref"][:6], str(p["num"])[:4]), set()).add(p.get("net") or "")
+    bad, unknown = [], 0
+    for net, ref, pin in recs:
+        have = pads.get((ref, pin))
+        if have is None:
+            unknown += 1
+            continue
+        full = alias.get(net, net).upper()          # the writer upper-cases net names
+        ok = False
+        for n in have:
+            n = n.upper()
+            # the writer puts "?" for characters the format cannot hold (spaces, colons), and keeps only the
+            # end of a very long name
+            tail = n[-len(full):] if 0 < len(full) <= len(n) else None
+            same = tail is not None and (len(full) == len(n) or len(full) >= 40) and all(a == c or a == "?" for a, c in zip(full, tail))
+            if same or (full == "N/C" and (n == "" or n.startswith("UNCONNECTED-"))) or (len(n) > 14 and n[:14] == full):
+                ok = True
+        if not ok:
+            bad.append((ref, pin, full, sorted(have)))
+    metrics["ipc356"] = {"file": os.path.basename(path), "records": len(recs), "net_differences": len(bad), "pads_not_on_board": unknown}
+    if bad:
+        r0 = bad[0]
+        fs.append(finding("output_match", "error", f"{os.path.basename(path)}: {len(bad)} pads on another net than the board's, e.g. {r0[0]}.{r0[1]} "
+                          f"on {r0[2]} in the netlist and {', '.join(r0[3]) or '<no net>'} on the board: the fabricator's netlist test would "
+                          f"check the wrong connections", value=len(bad), kind="diff:ipc356", basis="the fabrication files"))
+    if unknown:
+        fs.append(finding("output_match", "error" if supplied else "info", f"{os.path.basename(path)}: {unknown} records name a part and pin the "
+                          f"board does not have", value=unknown, kind="unknown:ipc356", basis="the fabrication files"))
+    return 1
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1225,7 +2013,8 @@ def _plot(board_path, layers, od, log):
             ["kicad-cli", "pcb", "export", "drill", "-o", od + os.sep, "--format", "excellon", "--excellon-units", "mm",
              "--excellon-zeros-format", "decimal", "--drill-origin", "absolute", "--excellon-separate-th", board_path],
             ["kicad-cli", "pcb", "export", "pos", "--format", "csv", "--units", "mm", "--side", "both", "-o",
-             os.path.join(od, os.path.splitext(os.path.basename(board_path))[0] + "-pos.csv"), board_path]]
+             os.path.join(od, os.path.splitext(os.path.basename(board_path))[0] + "-pos.csv"), board_path],
+            ["kicad-cli", "pcb", "export", "ipcd356", "-o", os.path.join(od, os.path.splitext(os.path.basename(board_path))[0] + ".d356"), board_path]]
     for c in cmds:
         p = subprocess.run(c, capture_output=True, text=True, timeout=900)
         if p.returncode != 0:
@@ -1447,12 +2236,19 @@ def _match_files(ctx, src, supplied, cmd=None, log=print):
             ap = (p.get("paste_poly") or {}).get(pname)
             if ap:
                 geom.raster_rings(g, _rings(ap), seen)
+        for sh in b.snap.get("paste_shapes", []):           # zones and graphics on the paste layer
+            if sh["layer"] == pname:
+                geom.raster_rings(g, _rings(sh["polys"]), seen)
         if seen.any() or pname in files:
             compare(pname, seen, "paste aperture", "error")
     # outline
     _outline_match(b, files.get("Edge.Cuts"), dx, dy, fs, metrics, supplied)
     # placement and BOM files, when they are among the files
     _placement_match(b, src, dx, dy, fs, metrics, supplied)
+    # the IPC-D-356 netlist, when it is among the files
+    for name in sorted(os.listdir(src)):
+        if os.path.splitext(name)[1].lower() in (".d356", ".ipc", ".356"):
+            compared += _ipc356_match(b, os.path.join(src, name), dx, dy, fs, metrics, supplied)
     params = {"files": src, "command": cmd, "offset_mm": [dx, dy], "resolution_mm": g.res,
               "detects": "tracks, pads and vias to 1 um in position and size; other copper, mask and paste differences wider than two pixels"}
     return {"fs": fs, "metrics": metrics, "params": params, "compared": compared}
@@ -1685,7 +2481,10 @@ def _placement_match(b, src, dx, dy, fs, metrics, supplied):
                                                  float(r[key.get("rot", "Rot")]), r[key.get("side", "Side")].strip().lower())
             except (KeyError, ValueError):
                 continue
-        common = [r for r in got if r in b.fps]
+        # a reference several footprints share (REF** of logos and graphics) names no one part: not compared
+        from collections import Counter
+        dup = sorted(r for r, c in Counter(f["ref"] for f in b.snap["footprints"]).items() if c > 1)
+        common = [r for r in got if r in b.fps and r not in dup]
         # the file's origin and y axis: from the median offset of the common parts
         if common:
             ox = np.median([got[r][0] - b.fps[r]["x"] for r in common])
@@ -1700,7 +2499,8 @@ def _placement_match(b, src, dx, dy, fs, metrics, supplied):
         missing = sorted(fitted - set(got))
         extra = sorted(set(got) - set(b.fps))
         metrics["placement"] = {"file": os.path.basename(pos), "parts": len(got), "missing": missing[:20], "not_on_board": extra[:20],
-                                "moved": moved[:20], "other_side": side[:20], "other_rotation": turned[:20]}
+                                "moved": moved[:20], "other_side": side[:20], "other_rotation": turned[:20],
+                                "not_compared_shared_refs": dup[:20]}
         if missing or extra or moved or side or turned:
             eg = (missing + extra + moved + side + turned)[0]
             fs.append(finding("output_match", "error", f"the placement file {os.path.basename(pos)} differs from the board: "
@@ -1932,6 +2732,10 @@ def run(board, cfg_path=None, fab=None, checks=None, out_dir=None, waivers=None,
         rules["rule_audit"] = timed("audit", lambda: rule_audit(ctx, fabr, measured={n for g_ in want for n in GROUPS[g_]}))
         for r in rules["rule_audit"]["rows"]:
             log(f"  {r['rule']:28s} KiCad {r['kicad_mm']}  {fabr.name} {' / '.join(f'{v:g}' for v in r['fab'].values())}  {r['verdict']}")
+    if "service" in want:
+        log(f"MF22 the service ({fabr.service_name or fabr.name}, IPC class {fabr.ipc_class}):")
+        rules["service"] = timed("service", lambda: rule_service(ctx, fabr))
+        log(f"  {rules['service']['metrics']}; {len(rules['service']['findings'])} findings")
     if "copper" in want:
         log(f"MF3/MF12/MF2/MF1 copper: widths, spacing, same-net gaps, acute corners (measured at {res_hi * 1000:g} um):")
         rules["fab_track"] = timed("track", lambda: rule_fab_track(ctx, fabr, bga))
@@ -1963,11 +2767,17 @@ def run(board, cfg_path=None, fab=None, checks=None, out_dir=None, waivers=None,
         log("MF15 stencil apertures:")
         rules["paste"] = timed("paste", lambda: rule_paste(ctx, fabr))
         log(f"  {rules['paste']['metrics'].get('stencil') or rules['paste']['params'].get('stencil_source') or 'no paste apertures'}")
+    if "silk" in want:
+        log("MF23 silkscreen:")
+        rules["silk"] = timed("silk", lambda: rule_silk(ctx, fabr))
+        log(f"  {rules['silk']['checked']} items, {len(rules['silk']['findings'])} findings")
     if "parts" in want:
-        log("MF16/MF17/MF18 parts:")
-        rules["footprint"] = timed("footprint", lambda: rule_footprint(ctx))
+        log("MF16/MF17/MF24/MF18/MF25 parts:")
+        rules["footprint"] = timed("footprint", lambda: rule_footprint(ctx, fabr))
         rules["part_spacing"] = timed("part_spacing", lambda: rule_part_spacing(ctx, fabr))
+        rules["part_edge"] = timed("part_edge", lambda: rule_part_edge(ctx, fabr))
         rules["assembly"] = timed("assembly", lambda: rule_assembly(ctx, fabr))
+        ranks["thermal_relief"] = timed("thermal", lambda: rank_thermal(ctx, fabr))
         log(f"  {rules['footprint']['checked']} chip land patterns, {rules['part_spacing']['checked']} part pairs, "
             f"{rules['assembly']['metrics']['board']}")
     if "output" in want:
@@ -1999,7 +2809,8 @@ def run(board, cfg_path=None, fab=None, checks=None, out_dir=None, waivers=None,
             e = evaluate._f(name, "MF", REQ[name], evaluate.SEV.get(f.get("severity"), "info"), f.get("msg", ""),
                             [f.get("net"), f.get("aggressor")], [f.get("part")], f.get("layer") or None, f.get("x"), f.get("y"),
                             f.get("value"), f.get("limit"), f.get("unit"), extra=f.get("kind"))
-            e.update(tier=tier, basis=f.get("basis") or ("geometry" if tier == "rule" else ""), field=f.get("field") or "")
+            e.update(tier=tier, basis=f.get("basis") or ("geometry" if tier == "rule" else ""), field=f.get("field") or "",
+                     kind=f.get("kind") or "")
             # a limit whose reading the profile had to interpret (the fabricator does not say what the
             # figure measures) can warn, never fail
             if e["severity"] == "fail" and "reading interpreted" in e["basis"]:

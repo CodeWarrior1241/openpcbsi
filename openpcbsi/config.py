@@ -1,8 +1,9 @@
 """Per-board configuration (TOML). Every key has a default (DEFAULTS below).
 
-A run without a config file does not use DEFAULTS alone: run.load() detects classes, fields and
-rails from the board (detect.py, EV5) and `python3 -m openpcbsi init BOARD` writes that detection out
-as a starting config. boards/au7p-fmc.toml is the reviewed, commented example.
+A board's config lives with the board, as <board>.openpcbsi.toml beside the .kicad_pcb; every command
+uses it when no -c is given. Without one, a run does not use DEFAULTS alone: run.load() detects classes,
+fields and rails from the board (detect.py, EV5), and `python3 -m openpcbsi init BOARD` writes that
+detection out beside the board as a starting config. docs/config-reference.toml shows every section.
 """
 import copy
 import fnmatch
@@ -79,7 +80,10 @@ DEFAULTS = {
     "dfm": {
         "fab": "jlcpcb",               # profile name (openpcbsi/fabs/*.toml) or a file path
         "mask_color": "green",
-        "assembly_service": "standard",
+        "service": "",                 # the fabricator's service the board is ordered under ([fab] services of the profile); "" = its default
+        "assembly_service": "standard",  # the assembly column of a profile without services (kept for older configs)
+        "ipc_class": 2,                # IPC-6012 / IPC-A-610 class the board is built to (1, 2 or 3)
+        "edge_rails": False,           # assembled with edge rails (a panel's tooling edges): parts and fiducials near the board edge are carried by them
         "fab_limits": {},              # overrides of resolved limits, e.g. mask_web_mm = 0.12
         "via_cover": "",               # how the vias are ordered: tented, plugged or filled; "" = the profile's default
         "stencil_mm": 0.0,             # stencil thickness; 0 = the thinnest standard stencil of the profile

@@ -1,0 +1,1104 @@
+# Fabricator profile: Sierra Circuits (protoexpress.com), fabrication and assembly.
+#
+# Same format as jlcpcb.toml; see the docstring of openpcbsi/fab.py and docs/dfm.md. Sierra publishes its
+# figures per service, so entries branch by service ([dfm] service):
+#   web          Web PCB, the online service (fabrication; its assembly quote: the quick-turn page)
+#   turnkey_pro  Turnkey PRO: fabrication and assembly in one online order, up to 8 layers
+#   custom       a custom quote: Sierra's general capability, from its DFM and DFA handbooks (default)
+#   micro        microelectronics / UHDI
+# A `default` branch is Sierra's general capability, which applies to a service whose own page gives
+# no figure. Mask-web and expansion entries branch again by mask colour.
+#
+# Sources: Sierra's web pages (live, re-checked by `openpcbsi fab-check sierra`) and three documents
+# (dated, cited by page; `doc_page` is the PDF's page index, the DFM handbook's printed page number + 2).
+# The documents are Sierra's copyright and are not in this repository: fab-check reads a local copy from
+# a folder named in OPENPCBSI_FAB_DOCS. Where a document states Sierra's own capability or requirement
+# ("The following are Sierra Circuits drilling tolerances", "Sierra's capabilities"), the figure is
+# published; where it recommends ("we recommend", "should"), the entry is `recommended` and is listed,
+# never failed. Figures that are Sierra's general advice without a number stay in [guidance].
+
+[fab]
+name = "Sierra Circuits"
+retrieved = "2026-11-30"
+verified = "2026-11-30"
+services = ["web", "turnkey_pro", "custom", "micro"]
+default_service = "custom"
+service_names = { web = "Sierra Web PCB", turnkey_pro = "Sierra Turnkey PRO", custom = "Sierra custom quote", micro = "Sierra microelectronics" }
+
+[fab.pages]
+overview = "https://www.protoexpress.com/pcb-manufacturing-capabilities/"
+web = "https://www.protoexpress.com/products/online-pcb-manufacturing/"
+quick_turn = "https://www.protoexpress.com/products/quick-turn-pcb/"
+turnkey_pro = "https://www.protoexpress.com/turnkey-pro-pcb-specs"
+micro = "https://www.protoexpress.com/pcb/micro-pcb-manufacturing-capabilities/"
+assembly = "https://protoexpress.com/pcb/pcb-assembly-capabilities/"
+
+[fab.documents.dfm_hb]
+title = "The Designer's Handbook for DFM (Sierra Circuits)"
+short = "DFM handbook"
+date = "2024-01"
+file = "DFM Handbook_January 2024.pdf"
+sha256 = "82320af5d7a7d54cc9074361af99658c141ce921f95530f8346c1783f56307b6"
+note = "file dated January 2024; its pages carry (c) 2019 and (c) 2022"
+
+[fab.documents.dfa_hb]
+title = "Design for Assembly Handbook (Sierra Circuits)"
+short = "DFA handbook"
+date = "2022-10"
+file = "DFA Handbook_October 2022.pdf"
+sha256 = "0e48e5995418df484a4497e7bd4aad4f6f50a3a34e1b622c248eca9f22b98511"
+
+[fab.documents.webinar]
+title = "Turning Your PCB Layout into an Assembly-Ready Prototype (Sierra Circuits webinar slides)"
+short = "webinar"
+date = "2025"
+file = "Turning Your PCB Layout into an Assembly-Ready Prototype_Webinar_Sierra Circuits.pdf"
+sha256 = "770b522a21bc113206145c04b17fe23fda6bfec208422855741b5df6b05341ae"
+note = "undated slides; the copy was saved in 2025"
+
+# ---- copper ------------------------------------------------------------------------------------------
+[published.copper.outer_plating_oz]
+value = 0.5
+page = "turnkey_pro"
+quote = "We start with ½ oz foil and plate up to 1 oz."
+measurand = "copper_plating"
+use = "input"
+certainty = "interpreted"
+note = "stated for Turnkey PRO; used for every service to find the start copper of an outer layer from its finished copper (the custom table is by start copper)"
+
+# track width / spacing rows. `services` limits a row to services; `side` to outer or inner layers;
+# `copper = "start"` marks rows by start copper (the custom table); a row without `oz` holds for any copper.
+[[published.track]]
+services = ["web"]
+layers = [1, 14]
+width_mm = 0.1016
+space_mm = 0.1016
+page = "web"
+quote = "Minimum Trace and Space: 4 mil (0.004 in/0.1016 mm)"
+
+[[published.track]]
+services = ["turnkey_pro"]
+layers = [2, 8]
+oz = 1.0
+width_mm = 0.1016
+space_mm = 0.1016
+page = "turnkey_pro"
+quote = "Minimum Trace/Space: 4 mils"
+
+[[published.track]]
+services = ["turnkey_pro"]
+layers = [2, 8]
+oz = 2.0
+side = "outer"
+width_mm = 0.1524
+space_mm = 0.1524
+page = "turnkey_pro"
+quote = "If you specify 2 oz. as your finished copper weight, the minimum trace /space on your board must be at least 6 mils."
+
+[[published.track]]
+services = ["micro"]
+layers = [1, 36]
+oz = 0.5
+width_mm = 0.0508
+space_mm = 0.0508
+page = "micro"
+quote = "Minimum Trace Width: 2 mil (0.0020 in/0.051 mm); Minimum Trace Space: 2 mil (0.0020 in/0.051 mm)"
+certainty = "interpreted"
+note = "the page gives 2/2 mil without a copper weight and 4/4.25 mil for 1 oz; 2/2 mil is read as the figure for copper thinner than 1 oz"
+
+[[published.track]]
+services = ["micro"]
+layers = [1, 36]
+oz = 1.0
+width_mm = 0.1016
+space_mm = 0.10795
+page = "micro"
+quote = "Minimum Etching Guidelines: 4.25 mil (0.00425 in/0.108 mm) spacing and 4 mil (0.0040 in/0.102 mm) trace width for 1 oz"
+
+# custom: the DFM handbook's table, by start copper, outer and inner layers (width p. 75, spacing p. 77)
+[[published.track]]
+services = ["custom"]
+layers = [1, 30]
+side = "outer"
+copper = "start"
+oz = 0.5
+width_mm = 0.1016
+space_mm = 0.1016
+page = "dfm_hb"
+doc_page = 77
+quote = "the minimum line width required; ½ oz 4 3"
+spacing_doc_page = 79
+spacing_quote = "the minimum spacing between the conductors; ½ oz 4 2.25"
+certainty = "interpreted"
+note = "outer rows are by start copper: the finished outer copper less the 0.5 oz Sierra plates (copper.outer_plating_oz)"
+
+[[published.track]]
+services = ["custom"]
+layers = [1, 30]
+side = "outer"
+copper = "start"
+oz = 1.0
+width_mm = 0.1524
+space_mm = 0.1524
+page = "dfm_hb"
+doc_page = 77
+quote = "the minimum line width required; 1 oz 6 4"
+spacing_doc_page = 79
+spacing_quote = "the minimum spacing between the conductors; 1 oz 6 4.25"
+certainty = "interpreted"
+note = "outer rows are by start copper: the finished outer copper less the 0.5 oz Sierra plates (copper.outer_plating_oz)"
+
+[[published.track]]
+services = ["custom"]
+layers = [1, 30]
+side = "outer"
+copper = "start"
+oz = 2.0
+width_mm = 0.2032
+space_mm = 0.2032
+page = "dfm_hb"
+doc_page = 77
+quote = "the minimum line width required; 2 oz 8 6"
+spacing_doc_page = 79
+spacing_quote = "the minimum spacing between the conductors; 2 oz 8 6.25"
+certainty = "interpreted"
+note = "outer rows are by start copper: the finished outer copper less the 0.5 oz Sierra plates (copper.outer_plating_oz)"
+
+[[published.track]]
+services = ["custom"]
+layers = [1, 30]
+side = "outer"
+copper = "start"
+oz = 3.0
+width_mm = 0.3048
+space_mm = 0.3048
+page = "dfm_hb"
+doc_page = 77
+quote = "the minimum line width required; 3 oz 12 7"
+spacing_doc_page = 79
+spacing_quote = "the minimum spacing between the conductors; 3 oz 12 8"
+certainty = "interpreted"
+note = "outer rows are by start copper: the finished outer copper less the 0.5 oz Sierra plates (copper.outer_plating_oz)"
+
+[[published.track]]
+services = ["custom"]
+layers = [1, 30]
+side = "inner"
+copper = "start"
+oz = 0.5
+width_mm = 0.0762
+space_mm = 0.05715
+page = "dfm_hb"
+doc_page = 77
+quote = "the minimum line width required; ½ oz 4 3"
+spacing_doc_page = 79
+spacing_quote = "the minimum spacing between the conductors; ½ oz 4 2.25"
+
+[[published.track]]
+services = ["custom"]
+layers = [1, 30]
+side = "inner"
+copper = "start"
+oz = 1.0
+width_mm = 0.1016
+space_mm = 0.10795
+page = "dfm_hb"
+doc_page = 77
+quote = "the minimum line width required; 1 oz 6 4"
+spacing_doc_page = 79
+spacing_quote = "the minimum spacing between the conductors; 1 oz 6 4.25"
+
+[[published.track]]
+services = ["custom"]
+layers = [1, 30]
+side = "inner"
+copper = "start"
+oz = 2.0
+width_mm = 0.1524
+space_mm = 0.15875
+page = "dfm_hb"
+doc_page = 77
+quote = "the minimum line width required; 2 oz 8 6"
+spacing_doc_page = 79
+spacing_quote = "the minimum spacing between the conductors; 2 oz 8 6.25"
+
+[[published.track]]
+services = ["custom"]
+layers = [1, 30]
+side = "inner"
+copper = "start"
+oz = 3.0
+width_mm = 0.1778
+space_mm = 0.2032
+page = "dfm_hb"
+doc_page = 77
+quote = "the minimum line width required; 3 oz 12 7"
+spacing_doc_page = 79
+spacing_quote = "the minimum spacing between the conductors; 3 oz 12 8"
+
+[published.etch.track_tolerance_pct.default]
+value = 20.0
+page = "dfm_hb"
+doc_page = 77
+quote = "IPC A - 600 allows a tolerance of 20%"
+measurand = "finished_track_width"
+use = "record"
+
+# ---- holes -----------------------------------------------------------------------------------------
+# annular ring, plated holes
+[[published.pth_ring]]
+services = ["web"]
+layers = [1, 14]
+min_mm = 0.1524
+page = "web"
+quote = "Minimum Width of Annular Rings: 6 mil (0.006 in/0.1524 mm)"
+conflict = "the quick-turn page's preferred criteria give 0.005 in (quick_turn page); the instant-quote figure is used"
+
+[[published.pth_ring]]
+services = ["turnkey_pro"]
+layers = [2, 8]
+min_mm = 0.1524
+page = "turnkey_pro"
+quote = "Minimum Annular Ring Width: 0.006″"
+
+[[published.pth_ring]]
+services = ["custom"]
+layers = [1, 30]
+min_mm = 0.1016
+page = "dfm_hb"
+doc_page = 81
+quote = "4 mils for mechanically drilled holes"
+
+[[published.pth_ring]]
+services = ["micro"]
+layers = [1, 36]
+min_mm = 0.0508
+page = "micro"
+quote = "Minimum Annular Ring-Mechanically Drilled: 2 mil (0.0020 in/0.051 mm)"
+
+[published.drill.via_ring_min_mm.web]
+value = 0.1524
+page = "web"
+quote = "Minimum Width of Annular Rings: 6 mil (0.006 in/0.1524 mm)"
+measurand = "via_ring"
+[published.drill.via_ring_min_mm.turnkey_pro]
+value = 0.1524
+page = "turnkey_pro"
+quote = "Minimum Annular Ring Width: 0.006″"
+measurand = "via_ring"
+[published.drill.via_ring_min_mm.custom]
+value = 0.1016
+page = "dfm_hb"
+doc_page = 81
+quote = "4 mils for mechanically drilled holes"
+measurand = "via_ring"
+[published.drill.via_ring_min_mm.micro]
+value = 0.0508
+page = "micro"
+quote = "Minimum Annular Ring-Mechanically Drilled: 2 mil (0.0020 in/0.051 mm)"
+measurand = "via_ring"
+
+[published.drill.via_hole_min_mm.web]
+value = 0.1524
+page = "web"
+quote = "Minimum Finished Hole Size: 6 mil (0.006 in/0.1524 mm)"
+measurand = "drill"
+[published.drill.via_hole_min_mm.custom]
+value = 0.1524
+page = "dfm_hb"
+doc_page = 16
+quote = "The smallest hole diameter that can be drilled by this operation is about 6 mils"
+measurand = "drill"
+note = "mechanical drilling; laser-drilled microvias go down to 4 mil (same page)"
+[published.drill.via_hole_min_mm.micro]
+value = 0.1016
+page = "micro"
+quote = "Minimum Finished Hole Size: 4 mil (0.0040 in/0.102 mm)"
+measurand = "drill"
+
+[published.drill.drill_max_mm.web]
+value = 6.248
+page = "web"
+quote = "Maximum Plated Hole Size: 246 mil (0.246 in/6.248 mm)"
+measurand = "drill"
+note = "non-plated holes up to 250 mil (same page); the plated figure is used for every hole"
+
+# hole to hole, wall to wall: the handbook's list of order holds states the measurand
+[published.drill.via_hole_spacing_mm.default]
+value = 0.1778
+page = "dfm_hb"
+doc_page = 87
+quote = "Close holes (distance between edge of the hole to edge of another hole is less than 7 mils)"
+measurand = "hole_wall_to_wall"
+conflict = "the handbook's drilling tolerances give \"Drill to drill clearance 6 mils\" (DFM handbook p. 79); the order-hold figure, which says how it is measured, is used"
+[published.drill.pad_hole_spacing_mm.default]
+value = 0.1778
+page = "dfm_hb"
+doc_page = 87
+quote = "Close holes (distance between edge of the hole to edge of another hole is less than 7 mils)"
+measurand = "hole_wall_to_wall"
+
+[published.drill.hole_to_edge_mm.default]
+value = 0.1524
+page = "dfm_hb"
+doc_page = 81
+quote = "Drill (hole) to the board edge 6 mils (0.006\")"
+measurand = "hole_wall_to_board_edge"
+
+[published.drill.aspect_ratio_max.default]
+value = 10.0
+page = "dfm_hb"
+doc_page = 18
+quote = "The ideal aspect ratio is 10:1 for through-holes"
+measurand = "board_thickness_over_drill"
+certainty = "interpreted"
+note = "the handbook calls 10:1 ideal, not a maximum; the micro page gives at most 20:1"
+[published.drill.aspect_ratio_max.micro]
+value = 20.0
+page = "micro"
+quote = "Maximum Through Hole Aspect Ratio (depends on the board thickness and finished hole size): ≤20:1"
+measurand = "board_thickness_over_drill"
+
+[published.drill.microvia_aspect_ratio_max.default]
+value = 0.75
+page = "dfm_hb"
+doc_page = 19
+quote = "At Sierra Circuits, we offer an aspect ratio of 0.75:1 for microvias."
+measurand = "depth_over_drill"
+[published.drill.microvia_aspect_ratio_max.micro]
+value = 0.75
+page = "micro"
+quote = "Maximum Laser Via Aspect Ratio: 0.75:1"
+measurand = "depth_over_drill"
+
+[published.drill.hole_density_per_in2.web]
+value = 100
+page = "web"
+quote = "Maximum Hole Density: 100 holes/sq inch"
+measurand = "holes_per_board_area"
+certainty = "interpreted"
+note = "read as the board's holes over its area"
+[published.drill.hole_density_per_in2.turnkey_pro]
+value = 80
+page = "turnkey_pro"
+quote = "Maximum Number of Holes Per Board: 80 holes/square inch"
+measurand = "holes_per_board_area"
+certainty = "interpreted"
+note = "read as the board's holes over its area"
+
+[published.drill.backdrill_oversize_mm.default]
+value = 0.2032
+page = "dfm_hb"
+doc_page = 36
+quote = "The back drill bit size (diameter) is usually 8 mil over the primary drill size"
+measurand = "backdrill_oversize"
+use = "input"
+[published.drill.backdrill_to_copper_mm.default]
+value = 0.254
+page = "dfm_hb"
+doc_page = 36
+quote = "Provide a minimum 10 mil trace and plane clearances from the back drill."
+measurand = "backdrill_wall_to_copper"
+
+[published.drill.drill_tolerance_mm.default]
+value = 0.0762
+page = "dfm_hb"
+doc_page = 81
+quote = "Tolerance for PTH and NPTH drills ±3 mils (0.003\")"
+measurand = "finished_hole_size"
+use = "record"
+[published.drill.hole_position_tolerance_mm.default]
+value = 0.0254
+page = "dfm_hb"
+doc_page = 81
+quote = "Drilled hole registration tolerance 1 mil (0.001\")"
+measurand = "hole_position"
+use = "record"
+
+# ---- clearances -------------------------------------------------------------------------------------
+[published.clearance.via_hole_to_copper_mm.default]
+value = 0.2032
+page = "dfm_hb"
+doc_page = 81
+quote = "Drill to copper Min. 8 mils (0.008\")"
+measurand = "hole_wall_to_copper"
+[published.clearance.pth_hole_to_copper_mm.default]
+value = 0.2032
+page = "dfm_hb"
+doc_page = 81
+quote = "Drill to copper Min. 8 mils (0.008\")"
+measurand = "hole_wall_to_copper"
+[published.clearance.npth_hole_to_copper_mm.default]
+value = 0.2032
+page = "dfm_hb"
+doc_page = 81
+quote = "Drill to copper Min. 8 mils (0.008\")"
+measurand = "hole_wall_to_copper"
+
+[published.clearance.inner_via_hole_to_copper_mm.web]
+value = 0.3302
+page = "web"
+quote = "Minimum Inner Layer Drill-to-Copper Spacing: 13 mil (0.013 in/0.3302 mm)"
+measurand = "hole_wall_to_copper"
+[published.clearance.inner_via_hole_to_copper_mm.default]
+value = 0.2032
+page = "dfm_hb"
+doc_page = 81
+quote = "Drill to copper Min. 8 mils (0.008\")"
+measurand = "hole_wall_to_copper"
+conflict = "the handbook's drill-to-copper tables give 5.0 to 8.0 mil by core count and panel size (DFM handbook p. 18-19); the general 8 mil is used"
+[published.clearance.inner_pth_hole_to_copper_mm.web]
+value = 0.3302
+page = "web"
+quote = "Minimum Inner Layer Drill-to-Copper Spacing: 13 mil (0.013 in/0.3302 mm)"
+measurand = "hole_wall_to_copper"
+[published.clearance.inner_pth_hole_to_copper_mm.default]
+value = 0.2032
+page = "dfm_hb"
+doc_page = 81
+quote = "Drill to copper Min. 8 mils (0.008\")"
+measurand = "hole_wall_to_copper"
+[published.clearance.inner_npth_hole_to_copper_mm.web]
+value = 0.3302
+page = "web"
+quote = "Minimum Inner Layer Drill-to-Copper Spacing: 13 mil (0.013 in/0.3302 mm)"
+measurand = "hole_wall_to_copper"
+[published.clearance.inner_npth_hole_to_copper_mm.default]
+value = 0.2032
+page = "dfm_hb"
+doc_page = 81
+quote = "Drill to copper Min. 8 mils (0.008\")"
+measurand = "hole_wall_to_copper"
+
+[published.clearance.pad_to_track_mm.web]
+value = 0.1016
+page = "web"
+quote = "Minimum Air Gap: 4 mil (0.004 in/0.1016 mm)"
+measurand = "copper_gap"
+[published.clearance.pad_to_track_mm.turnkey_pro]
+value = 0.1016
+page = "turnkey_pro"
+quote = "Minimum Air Gap: 0.004″ (space between any two copper features)"
+measurand = "copper_gap"
+
+[published.clearance.copper_to_edge_mm.default]
+value = 0.254
+page = "dfa_hb"
+doc_page = 29
+quote = "Both copper traces and manually installed parts need to be distanced at least 10mil from the edge of the board"
+measurand = "copper_to_board_edge"
+[published.clearance.copper_to_vcut_mm.default]
+value = 0.1778
+page = "micro"
+quote = "V Score, Edge to Copper: 7 mil (0.0070 in/0.178 mm)"
+measurand = "copper_to_board_edge"
+use = "record"
+note = "the board file does not say which edges are V-scored"
+
+# ---- the board and the service ---------------------------------------------------------------------
+[published.board.max_layers.web]
+value = 14
+page = "web"
+quote = "Maximum Number of Layers: Up to 14 layers"
+measurand = "layer_count"
+conflict = "the quick-turn page says up to 12 layers (quick_turn page)"
+[published.board.max_layers.turnkey_pro]
+value = 8
+page = "turnkey_pro"
+quote = "Layers Allowed: 2 layers, 4 layers, 6 layers, 8 layers."
+measurand = "layer_count"
+[published.board.max_layers.custom]
+value = 30
+page = "overview"
+quote = "1 – 30 layers, up to 20″ x 30″ area"
+measurand = "layer_count"
+[published.board.max_layers.micro]
+value = 36
+page = "micro"
+quote = "Maximum Layer Count: 36"
+measurand = "layer_count"
+
+[published.board.layer_counts.turnkey_pro]
+value = [2, 4, 6, 8]
+page = "turnkey_pro"
+quote = "Layers Allowed: 2 layers, 4 layers, 6 layers, 8 layers."
+measurand = "layer_count"
+
+[published.board.thickness_max_mm.web]
+value = 3.175
+page = "web"
+quote = "Maximum Finished Board Thickness: 125 mil (0.125 in/3.175 mm)"
+measurand = "board_thickness"
+[published.board.thickness_max_mm.micro]
+value = 7.62
+page = "micro"
+quote = "Maximum Boards Thickness: 300 mil (0.3000 in/7.620 mm)"
+measurand = "board_thickness"
+[published.board.thickness_min_mm.micro]
+value = 0.127
+page = "micro"
+quote = "Minimum Board Thickness: 5 mil (0.0050 in/0.127 mm)"
+measurand = "board_thickness"
+[published.board.thickness_options_mm.turnkey_pro]
+value = [0.7874, 1.5748, 2.3622]
+page = "turnkey_pro"
+quote = "Thickness & Thickness Tolerance: 0.062″, 0.031″ or 0.093″ with thickness tolerance of +/- 10%."
+measurand = "board_thickness"
+note = "within 10 % of one of the three"
+
+[published.board.max_area_mm2.web]
+value = 96774.0
+page = "web"
+quote = "Maximum Board Area: 150 square inches"
+measurand = "board_area"
+[published.board.max_area_mm2.turnkey_pro]
+value = 96774.0
+page = "turnkey_pro"
+quote = "Maximum Board Size: Must fit a 10″ x 16″ box. The area must be less than 150 square inches."
+measurand = "board_area"
+[published.board.min_size_mm.web]
+value = 12.7
+page = "web"
+quote = "Minimum Board Dimension: 500 mil (0.5 in/12.7 mm)"
+measurand = "board_size"
+[published.board.min_size_mm.turnkey_pro]
+value = 12.7
+page = "turnkey_pro"
+quote = "Minimum PCB Dimensions: .5″"
+measurand = "board_size"
+
+[[published.board_size]]
+services = ["web"]
+layers = [1, 14]
+max_mm = [403.86, 403.86]
+page = "web"
+quote = "Maximum Board Dimension: 15,900 mil (15.9 in/403.86 mm)"
+[[published.board_size]]
+services = ["turnkey_pro"]
+layers = [2, 8]
+max_mm = [254.0, 406.4]
+page = "turnkey_pro"
+quote = "Maximum Board Size: Must fit a 10″ x 16″ box."
+[[published.board_size]]
+services = ["custom"]
+layers = [1, 30]
+max_mm = [508.0, 762.0]
+page = "overview"
+quote = "1 – 30 layers, up to 20″ x 30″ area"
+
+[published.board.blind_buried.web]
+value = false
+page = "web"
+quote = "Special features like blind/buried vias, tented vias, and mixed copper layers require a custom quote."
+measurand = "service_feature"
+[published.board.blind_buried.turnkey_pro]
+value = false
+page = "turnkey_pro"
+quote = "Blind Vias: No.; Buried Vias: No."
+measurand = "service_feature"
+[published.board.tenting.web]
+value = false
+page = "web"
+quote = "Special features like blind/buried vias, tented vias, and mixed copper layers require a custom quote."
+measurand = "service_feature"
+[published.board.tenting.turnkey_pro]
+value = false
+page = "turnkey_pro"
+quote = "Tented Vias: No"
+measurand = "service_feature"
+
+[published.board.ipc_classes.web]
+value = [2]
+page = "web"
+quote = "Web PCBs are manufactured to IPC 6012 class 2 No coupon specifications; For mil-spec or class 3 board request a custom quote."
+measurand = "ipc_class"
+[published.board.ipc_classes.turnkey_pro]
+value = [2]
+page = "turnkey_pro"
+quote = "Boards will be built to IPC-6012 class 2 spec."
+measurand = "ipc_class"
+[published.board.ipc_classes.custom]
+value = [1, 2, 3]
+page = "overview"
+quote = "Mil-spec / class 3 / aerospace / medical"
+measurand = "ipc_class"
+[published.board.ipc_classes.micro]
+value = [1, 2, 3]
+page = "micro"
+quote = "IPC 6012, Class 1, 2 and 3"
+measurand = "ipc_class"
+
+[published.board.impedance_tolerance_pct.web]
+value = 10.0
+page = "web"
+quote = "Controlled Impedance Tolerance: ±5-10%"
+measurand = "impedance_tolerance"
+use = "input"
+note = "the looser end of the range"
+[published.board.impedance_tolerance_pct.turnkey_pro]
+value = 10.0
+page = "turnkey_pro"
+quote = "Only offered for boards up to 8 layers only available with +/- 10% tolerance."
+measurand = "impedance_tolerance"
+use = "input"
+[published.board.impedance_tolerance_pct.custom]
+value = 10.0
+page = "dfm_hb"
+doc_page = 85
+quote = "Standard fab 10%"
+measurand = "impedance_tolerance"
+use = "input"
+note = "advanced fab: 5 % (same page; the overview page: \"-/+ 5% Impedance Tolerance\")"
+[published.board.impedance_tolerance_pct.micro]
+value = 10.0
+page = "micro"
+quote = "Controlled Impedance Tolerance: ±10%"
+measurand = "impedance_tolerance"
+use = "input"
+
+# ---- via covering -------------------------------------------------------------------------------------
+[published.via_cover.default.web]
+value = "filled"
+page = "web"
+quote = "Via in Pad Features: Vias filled with non-conductive material allowed"
+measurand = "via_cover"
+use = "order"
+[published.via_cover.default.turnkey_pro]
+value = "filled"
+page = "turnkey_pro"
+quote = "An extra process of non-conductive filling will be done on all vias, to ensure good soldering at assembly."
+measurand = "via_cover"
+use = "order"
+[published.via_cover.default.default]
+value = "filled"
+page = "dfm_hb"
+doc_page = 37
+quote = "Via-in-pad design requires filling. Use non-conductive epoxy as a standard."
+measurand = "via_cover"
+use = "order"
+[published.via_cover.filled_via_min_mm.turnkey_pro]
+value = 0.1524
+page = "turnkey_pro"
+quote = "Such vias must be 6 mils or more in size."
+measurand = "drill"
+[published.via_cover.filled_via_max_mm.turnkey_pro]
+value = 6.248
+page = "turnkey_pro"
+quote = "Such vias must be 6 mils or more in size."
+measurand = "drill"
+certainty = "interpreted"
+note = "no upper bound is published: the largest plated hole of the web service is used"
+
+# ---- solder mask -------------------------------------------------------------------------------------
+[published.mask.web_mm.web.green]
+value = 0.1016
+page = "web"
+quote = "Solder Mask Minimum Dam Size: 3 mil (0.003 in/0.076 mm )-4 mil (0.004 in/0.101 mm) for green"
+measurand = "mask_web"
+certainty = "interpreted"
+note = "the page gives 3 to 4 mil for green; the 4 mil end is used"
+[published.mask.web_mm.web.others]
+value = 0.127
+page = "web"
+quote = "5 mil (0.005 in/0.127 mm) for Black and Blue"
+measurand = "mask_web"
+[published.mask.web_mm.micro.default]
+value = 0.1016
+page = "micro"
+quote = "Solder Mask Minimum Dam Size (based on green solder mask color): 3 mil (0.0030 in/0.076 mm)- 4 mil (0.0040 in/0.102 mm) for Green and Red"
+measurand = "mask_web"
+certainty = "interpreted"
+note = "the page gives 3 to 4 mil for green and red; the 4 mil end is used"
+[published.mask.web_mm.default.green]
+value = 0.1016
+page = "dfm_hb"
+doc_page = 66
+quote = "Tolerance in Solder Mask Webbing Green 4 mils"
+measurand = "mask_web"
+conflict = "the same handbook: \"As an absolute minimum, this dam size ought to be kept up at 2 mils\" (DFM handbook p. 66)"
+[published.mask.web_mm.default.red]
+value = 0.1016
+page = "dfm_hb"
+doc_page = 66
+quote = "Red 4 mils"
+measurand = "mask_web"
+[published.mask.web_mm.default.others]
+value = 0.127
+page = "dfm_hb"
+doc_page = 66
+quote = "Blue 5 mils Black 5 mils"
+measurand = "mask_web"
+note = "blue, black and other colours"
+
+# the opening Sierra's CAM gives a pad (data at 1:1, edited by Sierra), by colour
+[published.mask.expansion_mm.default.green]
+value = 0.03175
+page = "dfm_hb"
+doc_page = 62
+quote = "Preferred Minimum Solder Mask Opening per side Green 1.25 mils"
+measurand = "mask_expansion"
+use = "input"
+certainty = "interpreted"
+note = "read as the opening Sierra's CAM gives each pad, as the handbook says 1:1 openings \"would be edited to suit the manufacturing process\""
+[published.mask.expansion_mm.default.others]
+value = 0.0254
+page = "dfm_hb"
+doc_page = 62
+quote = "Blue 1 mil Black 1 mil Red 1 mil"
+measurand = "mask_expansion"
+use = "input"
+certainty = "interpreted"
+note = "blue, black, red (other colours: 2 mil, same page)"
+[published.mask.registration_mm.default]
+value = 0.0508
+page = "dfm_hb"
+doc_page = 83
+quote = "Standard fab 0.002\""
+measurand = "mask_registration"
+use = "record"
+[published.mask.registration_mm.micro]
+value = 0.0254
+page = "micro"
+quote = "Solder Mask Registration: 1 mil (0.0010 in/0.025 mm)"
+measurand = "mask_registration"
+use = "record"
+
+[published.pads.smd_pad_min_mm.turnkey_pro]
+value = 0.2032
+page = "turnkey_pro"
+quote = "Minimum Component Pad Size: Minimum 8 mils x 8 mils or 8-mil diameter"
+measurand = "pad_extent"
+certainty = "interpreted"
+note = "read as: a pad is too small when it is below 8 mil in both directions"
+[published.pads.smd_pad_min_mm.web]
+value = 0.2032
+page = "quick_turn"
+quote = "Minimum component pad size must be 8 mil X 8 mil or 8 mil diameter."
+measurand = "pad_extent"
+certainty = "interpreted"
+note = "read as: a pad is too small when it is below 8 mil in both directions"
+
+# ---- silkscreen --------------------------------------------------------------------------------------
+[published.silk.line_min_mm.web]
+value = 0.127
+page = "web"
+quote = "Silkscreen/Legend Minimum Width: 5 mil ( 0.005 in/0.127 mm) on both sides"
+measurand = "silk_line_width"
+[published.silk.line_min_mm.default]
+value = 0.127
+page = "dfa_hb"
+doc_page = 24
+quote = "Fonts should not have a line width smaller than 0.005-inch."
+measurand = "silk_line_width"
+conflict = "the DFM handbook: \"Sierra Circuits can print lines with a minimum of 4 mils\" (DFM handbook p. 70)"
+[published.silk.text_height_min_mm.default]
+value = 0.635
+page = "dfa_hb"
+doc_page = 24
+quote = "the font size should not be smaller than 0.025 inches"
+measurand = "silk_text_height"
+[published.silk.to_pad_mm.default]
+value = 0.127
+page = "dfa_hb"
+doc_page = 24
+quote = "Silkscreen should be placed at a minimum distance of 0.005 inches from PCB pads and other features."
+measurand = "silk_to_mask_opening"
+
+# ---- assembly ----------------------------------------------------------------------------------------
+[published.assembly.min_package.web]
+value = "0201"
+page = "quick_turn"
+quote = "Minimum passive component size allowed is 0201."
+measurand = "package"
+[published.assembly.min_package.turnkey_pro]
+value = "0201"
+page = "turnkey_pro"
+quote = "Minimum Passive Component Size: 0201 inches"
+measurand = "package"
+[published.assembly.min_package.custom]
+value = "01005"
+page = "assembly"
+quote = "BGAs, QFNs, CSPs, 0201, 01005, 08004, POP, and press fit components in small quantities"
+measurand = "package"
+note = "008004 too (same page): openpcbsi's chip table stops at 01005"
+[published.assembly.pin_pitch_mm.web]
+value = 0.4
+page = "quick_turn"
+quote = "Minimum pitch allowed is 0.4 mm for regular SMT devices (for BGA the minimum pitch allowed is 0.5 mm)."
+measurand = "pin_pitch"
+[published.assembly.pin_pitch_mm.turnkey_pro]
+value = 0.4
+page = "turnkey_pro"
+quote = "Minimum Pitch of Other Components: 0.4 mm"
+measurand = "pin_pitch"
+[published.assembly.pin_pitch_mm.custom]
+value = 0.35
+page = "assembly"
+quote = "BGA, micro-BGA, QFN, CSP and any leadless devices up to .35mm pitch assembly with 100% 3D X-ray inspection"
+measurand = "pin_pitch"
+certainty = "interpreted"
+note = "stated for leadless parts; used for every part"
+[published.assembly.bga_pitch_mm.web]
+value = 0.5
+page = "quick_turn"
+quote = "Minimum pitch allowed is 0.4 mm for regular SMT devices (for BGA the minimum pitch allowed is 0.5 mm)."
+measurand = "pitch_centre_to_centre"
+[published.assembly.bga_pitch_mm.turnkey_pro]
+value = 0.5
+page = "turnkey_pro"
+quote = "BGA Minimum Pitch: 0.5 mm."
+measurand = "pitch_centre_to_centre"
+[published.assembly.bga_pitch_mm.custom]
+value = 0.35
+page = "assembly"
+quote = "BGA, micro-BGA, QFN, CSP and any leadless devices up to .35mm pitch assembly with 100% 3D X-ray inspection"
+measurand = "pitch_centre_to_centre"
+[published.assembly.double_sided.turnkey_pro]
+value = true
+page = "turnkey_pro"
+quote = "Assembly on both sides: Yes."
+measurand = "sides"
+[published.assembly.double_sided.default]
+value = true
+page = "assembly"
+quote = "Surface mount assembly, single & double-sided"
+measurand = "sides"
+[published.assembly.max_tht_parts.web]
+value = 20
+page = "quick_turn"
+quote = "Maximum number of through-hole components (per board) is 20."
+measurand = "tht_part_count"
+[published.assembly.max_tht_parts.turnkey_pro]
+value = 20
+page = "turnkey_pro"
+quote = "Maximum number of Through-hole Components: 20 per board"
+measurand = "tht_part_count"
+[published.assembly.bga_one_pitch.turnkey_pro]
+value = true
+page = "turnkey_pro"
+quote = "BGAs cannot have more than one ball size nor more than one pitch."
+measurand = "bga_geometry"
+
+[published.assembly.fiducial_diameter_mm.default]
+value = [1.0, 3.0]
+page = "dfa_hb"
+doc_page = 51
+quote = "Mark should be 1 to 3 mm in diameter"
+measurand = "fiducial_diameter"
+recommended = true
+[published.assembly.fiducial_to_edge_mm.default]
+value = 3.0
+page = "dfa_hb"
+doc_page = 51
+quote = "Clearance between the mark and edge should be 3 mm"
+measurand = "fiducial_to_board_edge"
+recommended = true
+[published.assembly.fiducial_count_min.default]
+value = 3
+page = "dfa_hb"
+doc_page = 51
+quote = "Place three global fiducials at the board's edge for better accuracy in identifying the PCB orientation."
+measurand = "fiducial_count"
+recommended = true
+[published.assembly.local_fiducials_pitch_mm.default]
+value = 0.5
+page = "dfa_hb"
+doc_page = 51
+quote = "Place two local fiducials (diagonally) on the outside of the quad-packaged SMT component to recognize their footprint."
+measurand = "local_fiducials"
+recommended = true
+certainty = "interpreted"
+note = "the handbook names no pitch: quad packages (QFP, QFN, BGA) of 0.5 mm pitch or finer are taken as the ones that need them"
+[published.assembly.part_to_hole_wall_mm.default]
+value = 0.2032
+page = "dfa_hb"
+doc_page = 50
+quote = "Usually, the minimum part-to-hole wall spacing is 8 mils."
+measurand = "pad_to_hole_wall"
+recommended = true
+[published.assembly.part_to_ring_mm.default]
+value = 0.1778
+page = "dfa_hb"
+doc_page = 50
+quote = "This should be a minimum of 7 mils."
+measurand = "pad_to_annular_ring"
+recommended = true
+[published.assembly.one_side_leadless.default]
+value = true
+page = "dfa_hb"
+doc_page = 27
+quote = "If placing such components on both sides of the board can't be avoided, then they should not be placed one beneath the other"
+measurand = "leadless_both_sides"
+recommended = true
+[published.assembly.dnp_no_paste.default]
+value = true
+page = "webinar"
+doc_page = 6
+quote = "No paste on DNI components"
+measurand = "dnp_paste"
+use = "order"
+
+# courtyard clearance by part class (DFA handbook 3.4)
+[published.courtyard_gap]
+page = "dfa_hb"
+doc_page = 30
+quote = "Unless otherwise specified, clearance is 0.25mm.; BGA devices need a clearance of 1.0mm.; Parts smaller than 0603 packages need to have a clearance of 0.15mm.; Connectors, crystals, and canned capacitors need to include clearance of 0.5mm"
+measurand = "courtyard_to_courtyard"
+recommended = true
+rows = { default = 0.25, BGA = 1.0, small = 0.15, connector = 0.5, crystal = 0.5, can = 0.5 }
+
+# chip to chip, by orientation (mm; the handbook's table is in mil): A in line, pad end to pad end;
+# B at right angles, pad end to the other part's body or pad, whichever is nearer; C side by side,
+# body to body. matrix[i][j] = [A, B, C] for classes[i], classes[j].
+[published.chip_spacing]
+page = "dfa_hb"
+doc_page = 48
+quote = "When there is a space constraint on the board, the below minimum spacing is recommended."
+measurand = "chip_to_chip_by_orientation"
+recommended = true
+classes = ["0201", "0402", "0603", "0805", "1206"]
+matrix = [
+    [[0.3048, 0.381, 0.254], [0.3048, 0.381, 0.254], [0.3048, 0.4572, 0.254], [0.381, 0.508, 0.3048], [0.381, 0.508, 0.3048]],
+    [[0.3048, 0.381, 0.254], [0.3048, 0.4572, 0.254], [0.381, 0.508, 0.254], [0.4572, 0.508, 0.381], [0.4572, 0.508, 0.381]],
+    [[0.3048, 0.4572, 0.254], [0.381, 0.508, 0.254], [0.381, 0.508, 0.3048], [0.4572, 0.635, 0.381], [0.508, 0.635, 0.4572]],
+    [[0.381, 0.508, 0.3048], [0.4572, 0.508, 0.381], [0.4572, 0.635, 0.381], [0.508, 0.762, 0.4572], [0.635, 0.762, 0.508]],
+    [[0.381, 0.508, 0.3048], [0.4572, 0.508, 0.381], [0.508, 0.635, 0.4572], [0.635, 0.762, 0.508], [0.635, 0.762, 0.508]],
+]
+
+# chip land patterns Sierra follows (mm; the handbook's table is in mil): L overall length, W pad width,
+# D gap between the pads, A pad length (L = 2A + D)
+[published.land_pattern]
+page = "dfa_hb"
+doc_page = 48
+quote = "Component (Std) L (in mils) W (in mils) D (in mils) A (in mils); 0402 58 20 12 23"
+measurand = "chip_land_pattern"
+recommended = true
+
+[published.land_pattern.rows]
+"01005" = [0.6096, 0.2032, 0.2032, 0.2032]
+"0201" = [0.8636, 0.3048, 0.254, 0.3048]
+"0402" = [1.4732, 0.508, 0.3048, 0.5842]
+"0603" = [2.413, 0.9398, 0.5334, 0.9398]
+"0805" = [3.048, 1.397, 0.762, 1.143]
+"1206" = [5.08, 1.778, 1.778, 1.651]
+"1210" = [5.08, 2.794, 1.778, 1.651]
+
+# part to board edge by part size (DFA handbook 6.5)
+[published.part_to_edge]
+page = "dfa_hb"
+doc_page = 50
+quote = "Larger components 125 mils; Smaller components 25 mils; Manually installed 10 mils"
+measurand = "part_outline_to_board_edge"
+recommended = true
+rows = { large = 3.175, small = 0.635, manual = 0.254 }
+
+# through-hole connectors (webinar slide 13)
+[published.connector_spacing]
+page = "webinar"
+doc_page = 13
+quote = "Vertical-to-vertical connector: ≥2.5 mm; Horizontal-to-vertical connector: ≥3.75 mm; Connector-to-through-hole component: ≥2.5 mm; The distance between an SMT connector and plated-through holes should be 4 mm."
+measurand = "connector_outline_to_outline"
+recommended = true
+rows = { vertical_vertical = 2.5, horizontal_vertical = 3.75, connector_tht = 2.5, smt_connector_pth = 4.0 }
+
+# ---- what the order must carry -------------------------------------------------------------------------
+[published.order.formats]
+value = "Gerber (RS-274X), ODB++ or IPC-2581"
+page = "web"
+quote = "Supported PCB Production File Formats: Gerber/ODB++/IPC-2581"
+measurand = "order_item"
+[published.order.ipc356]
+value = "an IPC-D-356 netlist with the files: Sierra compares it with the netlist it extracts from them"
+page = "dfm_hb"
+doc_page = 13
+quote = "This can be aver ted by supplying an IPC-356 format netlist file with your fabrication data package."
+measurand = "order_item"
+[published.order.stackup]
+value = "the stack-up (4 layers or more)"
+page = "web"
+quote = "For 4-layer or more orders, include stack-up information."
+measurand = "order_item"
+[published.order.drill_chart]
+value = "a drill chart with finished hole sizes and their tolerances, the via-in-pad holes marked"
+page = "dfm_hb"
+doc_page = 23
+quote = "Drill diameter tolerances must be specified on the drill char t."
+measurand = "order_item"
+[published.order.via_in_pad_chart]
+value = "the via-in-pad holes marked in the drill chart"
+page = "dfm_hb"
+doc_page = 22
+quote = "Also indicate via-in-pad holes in your drill chart."
+measurand = "order_item"
+[published.order.npth]
+value = "a note on the non-plated holes and what they are for"
+page = "dfm_hb"
+doc_page = 22
+quote = "If you have NPTHs in your design, please leave a note for the manufacturer"
+measurand = "order_item"
+[published.order.intentional_shorts]
+value = "net ties and other intentional shorts named on the drawing"
+page = "dfm_hb"
+doc_page = 13
+quote = "Intentional anomalies, intentional shor ts, must be addressed ahead of time"
+measurand = "order_item"
+[published.order.assembly_drawing]
+value = "an assembly drawing: reference designators, polarity and pin 1, handling notes (ESD, heatsinks, connectors), fiducials and their sides, cut-outs and holes"
+page = "webinar"
+doc_page = 6
+quote = "Part reference designators; Polarity markings for all ICs; Location, size, and shape of fiducial marks"
+measurand = "order_item"
+[published.order.xy_and_drawing.turnkey_pro]
+value = "the assembly drawing and the XY (placement) data"
+page = "turnkey_pro"
+quote = "In the final package, we will need the assembly drawing and XY data also."
+measurand = "order_item"
+[published.order.impedance_table]
+value = "an impedance table in the fab drawing: target impedances, their layers, the widths and spaces to control"
+page = "turnkey_pro"
+quote = "you will have an impedance table that CLEARLY identifies the target impedance(s), the layer(s) on which they exist and the specific trace widths/spaces to be controlled"
+measurand = "order_item"
+[published.order.fab_notes]
+value = "fab notes: IPC class, layers, thickness, IPC standards, mask and silk colour, impedance per layer, cut-outs, stack-up, drill chart, version and date"
+page = "dfa_hb"
+doc_page = 20
+quote = "Class of the PCB (class 1, class 2, and class 3)"
+measurand = "order_item"
+
+# ---- figures of a published standard, not of this fabricator ---------------------------------------
+[standard.stencil]
+area_ratio_min = 0.66               # IPC-7525: aperture area / aperture wall area
+aspect_ratio_min = 1.5              # IPC-7525: aperture width / stencil thickness
+
+# ---- Sierra's advice without a limit: shown with the rankings, never judged --------------------------
+[guidance.thermal_spokes_min]
+value = 4
+page = "webinar"
+doc_page = 16
+quote = "Provide at least four spokes in thermal relief pads."
+measurand = "thermal_spokes"
+
+[guidance.thermal_spoke_ratio]
+value = [0.333, 0.5]
+page = "webinar"
+doc_page = 16
+quote = "The spoke width should be 1/3 to 1/2 of the pad diameter"
+measurand = "spoke_width_over_pad"
+
+[guidance.teardrops_class3]
+value = true
+page = "dfm_hb"
+doc_page = 44
+quote = "Teardrops are mandatory for designing medical and military boards (IPC Class 3 boards)."
+measurand = "teardrops"
+
+[guidance.mask_dam_absolute]
+value = 0.0508
+page = "dfm_hb"
+doc_page = 68
+quote = "As an absolute minimum, this dam size ought to be kept up at 2 mils"
+measurand = "mask_web"
+
+# ---- not published -----------------------------------------------------------------------------------
+[notes]
+not_published = "copper balance and warpage limits as design rules (bow and twist acceptance only), stencil thickness by package, part height and mass"

@@ -10,10 +10,17 @@ from . import context, drc, model, snapshot, validate
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # #36: a checkout keeps cache/ and runs/ beside the package; an installed copy uses the working
 # directory. OPENPCBSI_CACHE / OPENPCBSI_RUNS override both.
-_CHECKOUT = os.path.isdir(os.path.join(ROOT, "boards")) or os.path.isdir(os.path.join(ROOT, ".git")) or \
-    os.path.exists(os.path.join(ROOT, ".git"))
+_CHECKOUT = os.path.isdir(os.path.join(ROOT, ".git")) or os.path.exists(os.path.join(ROOT, ".git"))
 _BASE = ROOT if _CHECKOUT else os.path.join(os.getcwd(), "openpcbsi")
 DETECTED = "detected from the board"   # what a report records as its config when none was given
+CONFIG_SUFFIX = ".openpcbsi.toml"      # a board's own config sits beside it: <board>.openpcbsi.toml
+
+
+def config_beside(board_path):
+    """The board's own config, <board>.openpcbsi.toml beside the .kicad_pcb, if there is one. Every
+    command uses it when no config is given; `init` writes it."""
+    p = os.path.splitext(os.path.abspath(board_path))[0] + CONFIG_SUFFIX
+    return p if os.path.isfile(p) else None
 CACHE = os.environ.get("OPENPCBSI_CACHE") or os.path.join(_BASE, "cache")
 RUNS = os.environ.get("OPENPCBSI_RUNS") or os.path.join(_BASE, "runs")
 
@@ -56,10 +63,13 @@ def configure(snap, cfg=None):
 
 
 def load(board_path, cfg_path=None, refresh=False):
-    """Board, config and context of a board file. Without a config file the config is detected from the
-    board (EV5, detect.py) and `cfg.detected` holds what was assumed and what was left out."""
+    """Board, config and context of a board file. Without a config file given, the board's own
+    (<board>.openpcbsi.toml beside it) is used; without one, the config is detected from the board (EV5,
+    detect.py) and `cfg.detected` holds what was assumed and what was left out. The file beside the board
+    is looked up from the path given here, not from a cached reading (a copy of the board elsewhere has
+    the same reading)."""
     snap = snapshot.load_or_extract(board_path, CACHE, refresh=refresh)
-    return configure(snap, cfg_path)
+    return configure(snap, cfg_path or config_beside(board_path))
 
 
 def _progress(out_dir, report, t0, starting):

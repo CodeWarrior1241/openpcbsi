@@ -137,7 +137,7 @@ KiCad 10's `kicad-cli` must be on the `PATH`; see Requirements above.
 2. **Draft a configuration and review it.**
 
    ```sh
-   python3 -m openpcbsi init path/to/board.kicad_pcb      # writes boards/<board>.toml
+   python3 -m openpcbsi init path/to/board.kicad_pcb      # writes path/to/board.openpcbsi.toml
    ```
 
    The draft holds what was detected, with the assumptions as comments. Fill in what the board
@@ -148,19 +148,21 @@ KiCad 10's `kicad-cli` must be on the `PATH`; see Requirements above.
    - tolerances and ripple targets per rail;
    - part dissipations for the thermal check.
 
-   [boards/au7p-fmc.toml](boards/au7p-fmc.toml) is a complete, commented example for an 8-layer
-   FPGA board.
+   The config belongs to the board, not to openpcbsi: it sits beside the board as
+   `<board>.openpcbsi.toml`, goes into the board's own repository, and every command uses it when no
+   `-c` is given. [docs/config-reference.toml](docs/config-reference.toml) shows every section, with
+   comments.
 
 3. **Evaluate against the reviewed configuration**, adding waivers for findings you have accepted:
 
    ```sh
-   python3 -m openpcbsi evaluate board.kicad_pcb -c boards/board.toml --waivers waivers.toml
+   python3 -m openpcbsi evaluate board.kicad_pcb --waivers waivers.toml     # uses board.openpcbsi.toml
    ```
 
 4. **Compare two layouts** of the same design:
 
    ```sh
-   python3 -m openpcbsi compare a.kicad_pcb b.kicad_pcb -c boards/board.toml
+   python3 -m openpcbsi compare a.kicad_pcb b.kicad_pcb -c a.openpcbsi.toml
    ```
 
 `evaluate` exits with 0 when nothing fails or warns, 1 for warnings only, 2 when anything fails and
@@ -199,7 +201,7 @@ KiCad.
 ### Sign-off
 
 ```sh
-python3 -m openpcbsi signoff board.kicad_pcb -c boards/board.toml --waivers waivers.toml --reviewer NAME
+python3 -m openpcbsi signoff board.kicad_pcb --waivers waivers.toml --reviewer NAME
 python3 -m openpcbsi verify-signoff runs/<board>_<hash>/signoff.json
 ```
 
@@ -212,14 +214,17 @@ authenticates the reviewer. `--rerun` evaluates the board again.
 ### Manufacturing review
 
 ```sh
-python3 -m openpcbsi dfm board.kicad_pcb [-c boards/board.toml] [--fab jlcpcb] [--gerbers DIR] [--waivers waivers.toml]
+python3 -m openpcbsi dfm board.kicad_pcb [-c CONFIG] [--fab jlcpcb|sierra] [--gerbers DIR] [--waivers waivers.toml]
 ```
 
 `dfm` reviews the layout against a fabricator profile and writes `runs/<board>_<hash>/dfm/dfm.html`.
 It is a review, not a sign-off: it cannot see what the fabricator's CAM does to the files, and the
-report lists what it does not check. The profile shipped,
-[openpcbsi/fabs/jlcpcb.toml](openpcbsi/fabs/jlcpcb.toml), holds JLCPCB's published capabilities as
-an exemplar; copy it for another fabricator and pass the file with `--fab`.
+report lists what it does not check. Two profiles are shipped:
+[openpcbsi/fabs/jlcpcb.toml](openpcbsi/fabs/jlcpcb.toml) (JLCPCB, with its Standard and Economic
+assembly services) and [openpcbsi/fabs/sierra.toml](openpcbsi/fabs/sierra.toml) (Sierra Circuits:
+Web PCB, Turnkey PRO, a custom quote, micro). A board config chooses the service, mask colour and IPC
+class (`[dfm] service`, `mask_color`, `ipc_class`). For another fabricator, copy one and pass the file
+with `--fab`.
 
 The output has two parts, kept apart.
 
@@ -235,14 +240,16 @@ BGA fields included (with the figures the fabricator publishes for them).
 | `output_match` | The Gerber, drill, placement and BOM files (`--gerbers DIR`) against the copper, mask openings, holes and parts that were checked. KiCad's own plot of the board is always compared too, as the run-time check of the reader; without `--gerbers` the review assumes those plotted files are the ones sent ("pass with assumptions"). |
 | `fab_track`, `fab_space` | Track width; the measured gap between copper of different nets. |
 | `same_net_gap` | Gaps beside a track narrower than the fabricator's same-net track spacing. |
-| `fab_drill` | Via and hole sizes, annular rings, hole to hole (wall to wall), hole to copper on every layer and copper to the board edge, measured exactly on the vector data (to 10 nm). |
+| `service` | The board against the service it is ordered under: layers, size, blind and buried vias, IPC class, through-hole parts. |
+| `fab_drill` | Via and hole sizes, annular rings, hole to hole (wall to wall), hole to copper on every layer and copper to the board edge, measured exactly on the vector data (to 10 nm); aspect ratios, hole to the board edge, hole density, back-drill clearance. |
 | `mask_web`, `mask_exposed`, `via_pad` | Mask webs as drawn and at the fabricator's own expansion; copper inside or beside an opening; vias in or beside pads, each by its own covering (KiCad's per-via filling and plugging). |
 | `paste` | Stencil aperture area and aspect ratios (IPC-7525) at the stencil thickness the board config gives (`[dfm] stencil_mm`), else the one the fabricator's guide gives for the finest-pitch part, judged across the guide's recommended range for it (then an assumption, and the review is "pass with assumptions"), and which standard thicknesses print every aperture. |
-| `footprint`, `part_spacing`, `assembly` | Two-pad chip land patterns whose pads are further apart than the chip's EIA body can reach; spacing between parts; pin pitch, package size, sides and fiducials for the assembly service. |
+| `silk` | Silkscreen line width, text height, distance to pad openings, silk over holes (warnings). |
+| `footprint`, `part_spacing`, `part_edge`, `assembly` | Two-pad chip land patterns whose pads are further apart than the chip's EIA body can reach; spacing between parts (and the assembler's courtyard, chip, connector and pad-to-hole tables, listed); parts near the board edge; pin pitch, package size, sides and fiducials (size, opening, distance to the edge) for the assembly service. |
 
 **Rankings** order places on the board by a measurement or a model that no published limit covers
 and that has not been compared with fabricated boards: acute corners in copper (`acid_trap`), copper
-share per layer, each part's distance from the board's median peak in a modelled reflow (`reflow`),
+share per layer, how each pad joins its pours (`thermal_relief`: spokes or solid), each part's distance from the board's median peak in a modelled reflow (`reflow`),
 and the modelled time between the two joints of each chip melting (`chips`), each with a range over
 the assumed inputs. A ranking never passes or fails and does not change the exit code. It gets a
 limit only when the configuration supplies one with its source (`[dfm.judge]`), and
@@ -261,7 +268,7 @@ Without `-c CONFIG`, the configuration is detected from the board and the report
 
 | Command | Use it to |
 |---|---|
-| `init BOARD` | Draft a configuration for a new board (`boards/<board>.toml`) to review. |
+| `init BOARD` | Draft a configuration for a new board (`<board>.openpcbsi.toml`, beside it) to review. |
 | `evaluate BOARD -c CFG` | Run every check plus KiCad DRC: a scorecard and an exit code (0 ok, 1 warn, 2 fail). |
 | `check BOARD -c CFG --checks ...` | Run only some checks, without the scorecard or DRC: quick, during layout. |
 | `compare A B -c CFG` | See what changed between two layouts of the same design. |
@@ -278,7 +285,7 @@ Without `-c CONFIG`, the configuration is detected from the board and the report
 | `dfm BOARD --fab jlcpcb --gerbers DIR` | Check the layout and the files you will send against a fabricator's and assembler's limits. |
 | `signoff BOARD -c CFG --reviewer NAME` | Evaluate and write `signoff.json`, tied to the exact inputs (and signed, with `--sign-key`). |
 | `verify-signoff RECORD` | Confirm a sign-off still matches its board and files. |
-| `fab-check [PROFILE]` | Confirm a fabricator profile's quoted limits are still on the fabricator's pages. |
+| `fab-check [PROFILE]` | Confirm a fabricator profile's quoted limits are still on the fabricator's pages (and in its documents, from a local copy: `OPENPCBSI_FAB_DOCS`). |
 
 ### Going deeper
 

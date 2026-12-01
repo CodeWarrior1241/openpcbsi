@@ -5,10 +5,15 @@ publish about their processes, before the files are sent.
 
 ```sh
 python3 -m openpcbsi dfm board.kicad_pcb                              # JLCPCB profile, everything
+python3 -m openpcbsi dfm board.kicad_pcb --fab sierra                 # Sierra Circuits, its default service (a custom quote)
 python3 -m openpcbsi dfm board.kicad_pcb --gerbers out/gerbers        # check the files that will be sent
-python3 -m openpcbsi dfm board.kicad_pcb --fab myfab.toml -c boards/board.toml --waivers waivers.toml
+python3 -m openpcbsi dfm board.kicad_pcb --fab myfab.toml -c other.toml --waivers waivers.toml
 python3 -m openpcbsi dfm board.kicad_pcb --checks copper,drill,mask   # some groups only
 ```
+
+Two profiles come with openpcbsi: `jlcpcb` and `sierra` (Sierra Circuits). A fabricator's figures often
+depend on the service it is ordered under (Sierra: Web PCB, Turnkey PRO, a custom quote, micro), the
+mask colour and the IPC class; the board config says which (`[dfm] service`, `mask_color`, `ipc_class`).
 
 ## What it is, and what it is not
 
@@ -46,6 +51,10 @@ Every published value in a profile carries the page it is from, the page's own w
 measures, and how certain that reading is. Findings name the limit's origin, and the report's
 *Limits used* table shows all of it.
 
+A limit marked `recommended` (the fabricator advises it: "should", "recommended") is listed (`info`),
+never a warning or a fail. A limit from a document (a handbook, slides) names the document and its
+date; one from a web page names the page.
+
 | Certainty | Means | In a rule |
 |-----------|-------|-----------|
 | `stated` | The page says what the figure measures. | May fail a board. |
@@ -77,24 +86,45 @@ For JLCPCB, read from its pages on 2026-11-16:
 - **Copper weight**: limits that depend on it are chosen per layer from that layer's own copper in
   the stackup. JLCPCB has no row for inner layers or for 0.5 oz (its default inner copper); the 1 oz
   row is used there, the strict side, and the report says so.
+- **Aspect ratio**: JLCPCB's 16:1 is from its HDI page; no other page gives one, so it is used for every
+  board: interpreted.
+
+For Sierra Circuits, from its pages and three documents read on 2026-11-30 (see [The Sierra profile](#the-sierra-profile)):
+
+- **Track width and spacing, custom service**: the DFM handbook's table is by *start* copper, outer and
+  inner layers. The finished outer copper is read as start copper plus the 0.5 oz Sierra plates ("We
+  start with ½ oz foil and plate up to 1 oz", its Turnkey PRO page): interpreted, so the outer rows warn
+  at most. Inner layers are not plated: their rows are stated.
+- **Mask dam**: the Web PCB page gives "3 mil ... -4 mil for green"; the 4 mil end is used (interpreted).
+  The DFM handbook gives 4 mil for green and red and 5 mil for the other colours, and also "As an
+  absolute minimum ... 2 mils" (recorded as conflicting).
+- **Hole to hole**: 7 mil wall to wall (the handbook's list of order holds says how it is measured); its
+  drilling table's "Drill to drill clearance 6 mils" is recorded as conflicting.
+- **Aspect ratio**: the handbook calls 10:1 "ideal" for through holes: interpreted. Microvias: 0.75:1.
+- **Mask opening**: the handbook says 1:1 openings "would be edited to suit the manufacturing process"
+  and gives a preferred opening per side by colour (green 1.25 mil): read as the opening Sierra's CAM
+  gives each pad (interpreted), the expansion the web at the fabricator's own expansion is computed at.
 
 ## Rules
 
 | Check | Group (`--checks`) | Judges | Limit from |
 |-------|--------------------|--------|------------|
+| `service` (MF22) | `service` | The board against the service it is ordered under: layer count (and the counts a service builds), board size, area and smallest size, blind and buried vias, the IPC class, the number of through-hole parts, one pitch and one ball size per BGA. A board outside it needs another service (the order checklist says so). | published |
 | `rule_audit` (MF19) | `audit` | Each of KiCad's board-setup rules against every profile figure of the same measurand (KiCad's one hole clearance against the via, plated-hole, inner-layer and NPTH figures; its clearance against track-to-track and pad-to-track), the custom rules of the `.kicad_dru` that relax one of them, DRC tests set to ignore, rules not set. A rule is "as strict" only for the figures it meets, and the verdict names the rest. A custom rule limited to the courtyards of BGA fields (`insideCourtyard('U1')`) is compared with the fabricator's BGA figures; any other condition is not read, and the finding says the rule was compared as if it applied everywhere. Since one KiCad number cannot hold every figure, a looser rule is listed (`info`) when the `dfm` check that measures the same figure runs in this review, and is a warning only when it does not. SMD pad-to-pad and the non-plated hole minimum have no KiCad board-setup rule that could hold them without forbidding other features; `mask_web` and `fab_drill` measure them. | profile |
-| `output_match` (MF20) | `output` | The files that are sent against the geometry the other checks worked on (see [The files](#the-files)). | the files |
+| `output_match` (MF20) | `output` | The files that are sent against the geometry the other checks worked on (see [The files](#the-files)), and the IPC-D-356 netlist among them against the board's nets. | the files |
 | `fab_track` (MF3) | `copper` | Track width per layer, at the row of that layer's copper weight; the BGA figure inside BGA fields. | published |
 | `fab_space` (MF12) | `copper` | The gap between copper of different nets, measured: track to track and pad to track, per layer's copper weight, with the BGA figures inside BGA fields. A gap within the measuring slack of the limit is `marginal` (a warning; see [How the measurements are made](#how-the-measurements-are-made-and-how-exact-they-are)). | published |
 | `same_net_gap` (MF2) | `copper` | Gaps in copper of one net narrower than the same-net track spacing. Warns where a track bounds the gap; a gap between pads or pour copper only is information, since the published figure is for tracks. In a BGA fan-out the fabricator's BGA spacing applies (JLCPCB: "3 mil is acceptable in BGA fan-outs"). | published |
-| `fab_drill` (MF13) | `drill` | Via hole, via pad and via ring; through-hole annular ring (fail below the absolute minimum, warn below the recommended); non-plated hole, largest drill, plated slot width; castellated holes (diameter, spacing); hole to hole and holes that cut into each other; hole to copper of another net on every layer the hole passes, and copper to the board edge (castellated pads excepted), both measured exactly; board thickness. Hole-to-hole spacing is wall to wall. Slots are slots: an oval hole is a stadium, so its ends are judged. Annular rings use each copper layer's own pad (padstacks). | published |
+| `fab_drill` (MF13) | `drill` | Via hole, via pad and via ring; through-hole annular ring (fail below the absolute minimum, warn below the recommended); non-plated hole, largest drill, plated slot width; castellated holes (diameter, spacing); hole to hole and holes that cut into each other; hole to copper of another net on every layer the hole passes (inner layers by their own figure), and copper to the board edge (castellated pads excepted), both measured exactly; hole wall to the board edge; the aspect ratio of plated through holes (board thickness over drill) and of blind and micro vias (the dielectric they cross over their drill); holes per square inch of board; back-drilled vias (KiCad 10's back drill): the back drill, drill plus the fabricator's oversize, to copper of other nets on the layers it cuts; board thickness against the minimum, the maximum and the thicknesses a service builds. Hole-to-hole spacing is wall to wall. Slots are slots: an oval hole is a stadium, so its ends are judged. Annular rings use each copper layer's own pad (padstacks). | published |
 | `mask_web` (MF4) | `mask` | Pad spacing; the mask web as drawn (fail below the minimum, warn where openings merge); the web that would remain at the expansion the fabricator says it plots; pads of one net with no web between them (warn between parts); the smallest SMD pad, measured from its copper (a custom pad's anchor is not its size). | published |
 | `mask_exposed` (MF5) | `mask` | Copper of another net inside a pad's opening as drawn (fail), or closer to it than the opening-to-track clearance (warn). | published |
-| `via_pad` (MF14) | `mask` | A via in an SMD pad: when filled and capped, its drill against the process range; otherwise a fail. An untented via with no mask web to a pad; plugged-via rules. Each via is judged by its own covering: as the design marks it (KiCad 10 stores filling, capping and plugging per via, and as board defaults), else `[dfm] via_cover` for every unmarked via, else the fabricator's default for the layer count, applied only to the vias in pads (JLCPCB fills the vias the order names) while every other via is judged as KiCad tents it. An assumed covering of vias in pads makes the verdict at best `pass with assumptions`, and the order checklist asks to name them. | published |
+| `via_pad` (MF14) | `mask` | A via in an SMD pad: when filled and capped, its drill against the process range; otherwise a fail. An untented via with no mask web to a pad; plugged-via rules. Under a service that does not tent vias (Sierra's Web PCB and Turnkey PRO), every via KiCad tents is judged open. Each via is judged by its own covering: as the design marks it (KiCad 10 stores filling, capping and plugging per via, and as board defaults), else `[dfm] via_cover` for every unmarked via, else the fabricator's default for the layer count, applied only to the vias in pads (JLCPCB fills the vias the order names) while every other via is judged as KiCad tents it. An assumed covering of vias in pads makes the verdict at best `pass with assumptions`, and the order checklist asks to name them. | published |
 | `paste` (MF15) | `paste` | Every paste aperture, from its own polygon (margins applied, custom apertures as drawn): area ratio and aspect ratio at the stencil thickness (IPC-7525: at least 0.66 and 1.5; the aperture's width is the largest disc that fits in it); the aperture against the stencil's minimum; an SMD part with no paste. A predicted stencil is judged at every thickness of the guide's recommended range (see [Stencil thickness](#stencil-thickness)). Also reports which standard thicknesses print every aperture. | standard, published |
-| `footprint` (MF16) | `parts` | Two-pad chip land patterns: fails when the pads are further apart than the chip's EIA body is long, so the part cannot reach both pads. The chip table holds nominal lengths with no sourced tolerance, so the nominal length is the limit and the finding says so. Nothing else about the land pattern is judged; the toe of the pads beyond the body and the ratio of the pad areas are listed in the `chips` ranking. | EIA body size |
-| `part_spacing` (MF17) | `parts` | The distance between neighbouring parts, outline to outline (pads and the body drawn on the fabrication layer), as the assembler's measurement diagram shows, against its table by package class. A part's class comes from its EIA size, KiCad's library (`Package_DFN_QFN`, `Package_QFP`, ...), its name, then its pads; a part of no class is listed with the reason, not judged. The table is a recommendation, not a limit: parts closer than it are listed (`info`), never a warning or a fail. | published (recommended) |
-| `assembly` (MF18) | `parts` | Smallest package, pin and ball pitch, parts on both sides, fiducials, for the assembly service chosen. A side with SMD parts and no fiducial is an item of the order checklist when the service requires edge rails (they carry the fiducials), and a warning otherwise. | published |
+| `footprint` (MF16) | `parts` | Two-pad chip land patterns: fails when the pads are further apart than the chip's EIA body is long, so the part cannot reach both pads. The chip table holds nominal lengths with no sourced tolerance, so the nominal length is the limit and the finding says so. Where the assembler publishes the land pattern it follows (Sierra: L, W, D, A per EIA size), pads closer than its gap are listed. Nothing else about the land pattern is judged; the toe of the pads beyond the body and the ratio of the pad areas are listed in the `chips` ranking. | EIA body size; published (recommended) |
+| `part_edge` (MF24) | `parts` | Parts near the board edge. A published minimum (JLCPCB: component body to edge, 2.5 mm) is a rule, met by edge rails when the service requires them or the config says the board has them (`[dfm] edge_rails`); a recommended table (Sierra: by part size) is listed. | published |
+| `silk` (MF23) | `silk` | The silkscreen: line width, text height, distance to pads' mask openings (on a 25 um raster), silk over drilled holes. Silk does not change what the board does and the fabricator clips it at openings: its findings warn, one per kind and layer, naming the parts. | published |
+| `part_spacing` (MF17) | `parts` | The distance between neighbouring parts, outline to outline (pads and the body drawn on the fabrication layer), as the assembler's measurement diagram shows, against its table by package class. A part's class comes from its EIA size, KiCad's library (`Package_DFN_QFN`, `Package_QFP`, ...), its name, then its pads; a part of no class is listed with the reason, not judged. The table is a recommendation, not a limit: parts closer than it are listed (`info`), never a warning or a fail. Where the assembler publishes them (Sierra): courtyards closer than its clearance by part class (0.15 mm below 0603, 0.25 mm, 0.5 mm for connectors, crystals and cans, 1.0 mm for BGAs); chips closer than its table by orientation (in line pad to pad, at right angles, side by side body to body); through-hole connectors (vertical, horizontal, to other through-hole parts; SMT connectors to plated holes); SMD pads near another item's hole wall or annular ring. All listed, never judged. | published (recommended) |
+| `assembly` (MF18) | `parts` | Smallest package, pin and ball pitch, parts on both sides, fiducials, for the assembly service chosen. A side with SMD parts and no fiducial is an item of the order checklist when the service requires edge rails (they carry the fiducials), and a warning otherwise. Each fiducial: its diameter, its mask opening against the copper, its distance (with its opening) to the board edge; their number per side; two local fiducials at fine-pitch quad packages; leadless packages one above the other on the two sides. | published |
 
 ### Order checklist
 
@@ -102,7 +132,12 @@ The report lists what the order must state for the verdict to hold, since the fa
 chooses: the via covering (with the number of vias in pads and the fabricator's own words on saying
 which to fill), the stencil thickness, the files to send (those checked with `--gerbers`, or those
 plotted by the run), the hole-spacing reading when the board config chose centre to centre, edge
-rails for the assembly service, the solder-mask colour.
+rails for the assembly service, the solder-mask colour; the service and IPC class (and whether the
+board fits it), vias a service will not tent, DNP parts that carry paste apertures (Sierra asks for none),
+the controlled-impedance tolerance of the service; and what the fabricator asks to receive, from the
+profile's `[published.order]` (Sierra: an IPC-D-356 netlist, the stack-up, a drill chart with tolerances
+and the via-in-pad holes, a note on the non-plated holes, net ties, an assembly drawing, an impedance
+table, fab notes).
 
 ### Stencil thickness
 
@@ -135,6 +170,7 @@ The table is used.
 
 - **Pads** are measured from their polygons. A custom pad's anchor (often 0.2 mm) is kept as
   `anchor` and no check reads it; paste-only and mask-only pads are measured from their own openings.
+  The copper ring of a non-plated hole (a mounting pad) is copper like any other; a bare hole has none.
   A padstack pad has a polygon per copper layer.
 - **What is copper.** Tracks, arcs, vias, pads and zone fills, and also graphics and text on copper
   layers (board and footprint level: lines, arcs, circles, rectangles, polygons, curves, text in
@@ -188,6 +224,10 @@ date differ on the pours.
 - **Placement** (a `pos` file among the files): fitted parts, positions to 2 µm, sides, and rotation
   to 0.01° (KiCad's placement file gives each part its footprint's own angle on both sides; checked on
   the reference corpus).
+- **IPC-D-356 netlist** (a `.d356`, `.ipc` or `.356` file among the files; the run also plots one with
+  `kicad-cli pcb export ipcd356`): every pad record on the net the board gives that pad, net names read
+  through the file's `NNAME` aliases (the writer puts `?` for characters the format cannot hold). A pad on
+  another net fails: the fabricator's netlist test would check the wrong connections.
 - **BOM** (a CSV with a Reference or Designator column among the files): the board's fitted parts,
   DNP and BOM-excluded footprints respected, and each part's value and footprint (values compared in
   one spelling: case, spaces, ohm and micro signs do not matter). A different value or footprint
@@ -228,7 +268,12 @@ that file is not compared in part.
   apertures by their own outline, 0.3 mm vias in pads against the drill range, part spacing outline to
   outline.
 - The other rules are tested on generated boards with one planted defect each and the same board
-  without it (tests 37 to 49). That shows each check finds what it was written to find, and no more.
+  without it (tests 37 to 49, 72 to 77). That shows each check finds what it was written to find, and no more.
+- **Services** (test 72): the same board under Sierra's web, custom, Turnkey PRO and micro services gets
+  each service's published figures, every published limit is judged, and a board the web service does
+  not build (too small, a blind via, 21 through-hole parts, class 3) fails it while the custom service takes it.
+- **Documents** (test 78): fab-check finds a quote on its cited page of a local copy, reports one cited to
+  the wrong page, leaves quotes unverified without a copy and refuses another edition.
 
 ## Reading the board
 
@@ -242,6 +287,22 @@ not model (another mode, a per-layer offset) stops the review (exit 3) instead o
 standard pad also carries its exact shape (a core and a radius) for the exact measurements, and each
 via its filling, capping and plugging.
 
+Where kicad-monkey draws a board otherwise than KiCad, openpcbsi's reader draws it as KiCad does, each
+case found on the reference corpus and checked against pcbnew's reading and KiCad's plot:
+
+- **Text.** Variables (`${REVISION}`, `${REFERENCE}`, the title block, the project's text variables) are
+  resolved before the text is drawn; a text of several lines is laid out line by line (KiCad's pitch is
+  1.61 x the height, the block placed by its first line, middle or last line; a trailing line break adds
+  no line); left- and right-justified
+  text is moved inwards by its pen width / 1.52; top- and bottom-aligned text by 0.0457 x height -
+  0.0515 x pen and -(0.1243 x height + 0.0515 x pen); the pen is clamped to a quarter of the text size.
+- **Pads.** A rounded rectangle with chamfered corners is built corner by corner: the corners listed as
+  chamfered are chamfered (square at a chamfer of 0), only the others rounded (net-tie pads).
+- **Vias.** A via whose unused layers are removed keeps its pad on a layer where a pad of its own net
+  overlaps the via's pad (kicad-monkey looks at the hole only).
+- **Mask and paste.** A zone on mask or paste layers (often a copper zone on several layers) opens the
+  mask or adds paste there; graphics and text on those layers are read as copper graphics are.
+
 For the review, the board is read a second time by an independent parser, KiCadFiles, and the two
 readings are compared on the fields KiCadFiles reads: nets, tracks and arcs, via position, size, drill
 and net, footprint placement and value, pad number, type, net, size, drill and position, and zone fill
@@ -253,9 +314,19 @@ own plot of the board instead (see [The files](#the-files)). A difference makes 
 check` (exit 3) and blocks `signoff`. `--no-cross-check` skips the second reading.
 
 Both readers are compared with KiCad's own reading (the pcbnew snapshot) and KiCad's IPC-2581 export
-on a reference corpus of real boards (acceptance test 50): the pilot board, Antmicro's SI test board
-and five of KiCad's demo boards, among them boards with 71, 39 and 16 custom pads. KiCad's pcbnew
-reader remains available (`OPENPCBSI_READER=pcbnew`) while KiCad ships it.
+on a reference corpus of real boards (acceptance test 50, the boards listed in `tests/corpus.toml`):
+the pilot board; the AU7P card as Backplane laid it out (a KiCad 10.99 file, recorded from the 10.0
+copy Backplane's own kicad-cli writes); Antmicro's SI test board and six more of Antmicro's open boards
+(a Kintex-7 410T development board, an LPDDR4 test board, the Jetson Orin baseboard, an OCuLink 10GbE
+adapter, an SDI fiber adapter, a CM4 baseboard), fetched at pinned commits; and five of KiCad's demo
+boards, among them boards with 71, 39 and 16 custom pads. The readings include the silkscreen. KiCad's
+pcbnew reader remains available (`OPENPCBSI_READER=pcbnew`) while KiCad ships it.
+
+The boards known to have been built (Antmicro's) are also reviewed (acceptance test 80, slow): a review
+of a built, working board must not report what such a board cannot have (holes that cut into each
+other, another net's copper inside a pad opening, a chip that cannot reach its pads, a reading that
+differs from KiCad's plot or netlist). What else it reports is listed for review: a fabricator's limit
+stricter than what was built, or a false alarm of a check.
 
 ## Rankings
 
@@ -263,6 +334,7 @@ reader remains available (`OPENPCBSI_READER=pcbnew`) while KiCad ships it.
 |---------|-------|--------|-------|
 | `acid_trap` (MF1) | `copper` | Corners in copper of one net with an opening angle below 90° (less a measurement margin), thinnest track first. | The drafting rule of thumb about acute angles. No fabricator in the profile publishes a limit for it, and nothing here models etching. |
 | `copper` (MF21) | `copper` | Copper share of each layer and the difference between each pair of layers about the centre of the stack. | No published limit. |
+| `thermal_relief` (MF25) | `parts` | How each pad joins a pour of its own net: solid, or the number and width of its thermal spokes (measured on the zone fill in a band 80 um wide outside the pad), through-hole pads joined solid first. | No published limit; the fabricator's advice (Sierra: four spokes, 1/3 to 1/2 of the pad) is shown, not judged. |
 | `reflow` (MF7) | `reflow` | Parts by how far their modelled peak temperature lies from the board's median, with its sensitivity to the model's parameters. | Thermal model, below. |
 | `chips` (MF8) | `chips` | Two-terminal chips by the modelled time between their two joints reaching liquidus, with its sensitivity, and the land geometry. | Thermal model, below. |
 
@@ -376,13 +448,14 @@ instead of a score. That is the evidence a limit in `[dfm.judge]` should rest on
 - What the fabricator's CAM does to the files: etch compensation, changes to mask openings,
   panelisation.
 - The etched cross-section and the finished track width (the published tolerance is recorded).
-- Drill aspect ratio, copper balance and warpage against a limit (none is published; the figures are
+- Copper balance and warpage against a limit (none is published as a design rule; the figures are
   listed).
 - Part height, shadowing in reflow, the second pass of a double-sided board.
 - A land pattern against its part's data sheet. Only two-pad chips are judged, and only on whether
   their EIA body can reach both pads.
 - Stencil aperture shapes and paste volume beyond the IPC-7525 ratios.
-- Silkscreen, test access, panel rails and tooling holes.
+- Test access, panel rails and tooling holes; silkscreen legibility beyond line width, text height and
+  the distance to openings.
 
 ## Fabricator profile
 
@@ -393,24 +466,74 @@ JLCPCB's capability, assembly, stencil, via-covering and part-spacing pages on t
 | Section | Holds | Used by |
 |---------|-------|---------|
 | `[fab.pages]` | The pages the figures are from, by a short key. | Every published value names its page. |
-| `[published]` | The fabricator's own limits, each as `{ value, page, quote, measurand, certainty, use, note, conflict }`. | Rules, the order checklist. |
+| `[fab.documents]` | Documents the figures are from (a handbook, slides): title, date, file name and SHA-256. A quote from one gives `doc_page`, the PDF's page. | `fab-check` reads a local copy. |
+| `[published]` | The fabricator's own limits, each as `{ value, page, quote, measurand, certainty, use, note, conflict, recommended }`; an entry may branch by service, mask colour or IPC class (below). Tables (`track`, `pth_ring`, `board_size`) have rows; `part_spacing`, `chip_spacing`, `land_pattern`, `courtyard_gap`, `part_to_edge`, `connector_spacing` are tables with one page and quote; `[published.order]` lists what the order must carry. | Rules, the order checklist. |
 | `[standard]` | Figures of an industry standard (IPC-7525 stencil ratios). | Rules. |
 | `[guidance]` | The fabricator's design articles: the stencil thickness per package and pitch. | Predictions, never limits. |
 | `[assumed]` | Typical figures neither states: film coefficient, etch factor, oven type. | Rankings only. No rule reads them. |
 | `[notes]` | What the pages do not publish. | The report. |
 
+**Branches.** An entry that differs by service, mask colour or IPC class is a table of branches, each a
+full entry with its own page and quote:
+
+```toml
+[published.clearance.inner_via_hole_to_copper_mm.web]
+value = 0.3302
+page = "web"
+quote = "Minimum Inner Layer Drill-to-Copper Spacing: 13 mil (0.013 in/0.3302 mm)"
+measurand = "hole_wall_to_copper"
+[published.clearance.inner_via_hole_to_copper_mm.default]
+value = 0.2032
+page = "dfm_hb"
+doc_page = 81
+quote = "Drill to copper Min. 8 mils (0.008\")"
+measurand = "hole_wall_to_copper"
+```
+
+The branch taken is the one named for the board's service (`[dfm] service`, else `[fab]
+default_service`), its mask colour or its class (`class2`, `class3`); else `default`, `other` or
+`others`; else the fabricator publishes no figure for the board (a note says so). Rows filter instead:
+`services = [...]`, `side = "outer"|"inner"`, `ipc_class = [...]`; `copper = "start"` marks rows by start
+copper, found from the finished copper less `[published.copper] outer_plating_oz` on the outer layers;
+a row without `oz` holds for any copper weight.
+
 `openpcbsi.fab.lint(profile)` lists published values that lack a page, the page's words or a
-measurand, and readings marked interpreted or chosen without a note; acceptance test 39 requires
-the JLCPCB profile to have none.
+measurand, a document quote without its page, branches that are not a service, colour, class or
+default, and readings marked interpreted or chosen without a note; acceptance tests 39 and 72 require
+the two profiles to have none.
 
 **Is the profile still current?** `python3 -m openpcbsi fab-check [PROFILE]` reads every page the
 profile cites and looks for every quoted figure on it: word for word, or a "label: value" table row
 with the value beside its label, or each part of a quote the profile joined from several places. It
 lists the quotes it cannot find (exit 1): those figures must be checked by hand and the profile
-updated. `[fab] retrieved` is when the figures were read and `verified` when `fab-check` last found
-them all; the review warns (MF19) when the later of the two is more than 180 days old. On 2026-11-18
-all 74 quotes of the JLCPCB profile were found. There is still only one profile: another
-fabricator's is a new file in the same format, made from that fabricator's pages.
+updated. A document is read from a local copy, found in the folders of `OPENPCBSI_FAB_DOCS` (a folder,
+or a list separated by `:`), its SHA-256 checked (another edition is refused) and each quote looked for
+on its cited page (`pdftotext`). Without a copy its quotes are listed as not verified, not as missing:
+documents are copyright and are not in the repository. `[fab] retrieved` is when the figures were read
+and `verified` when `fab-check` last found them all; the review warns (MF19) when the later of the two is
+more than 180 days old. On 2026-11-30 all 97 quotes of the JLCPCB profile and all 152 of the Sierra
+profile (web pages and documents) were found.
+
+### The Sierra profile
+
+[openpcbsi/fabs/sierra.toml](../openpcbsi/fabs/sierra.toml) reads Sierra Circuits' capability pages
+(overview, Web PCB, quick-turn, Turnkey PRO, micro, assembly) and three documents: *The Designer's
+Handbook for DFM* (file dated January 2024; its pages say 2019 and 2022), the *Design for Assembly
+Handbook* (2022) and the webinar *Turning Your PCB Layout into an Assembly-Ready Prototype*. Services:
+
+| Service | What its figures come from |
+|---------|----------------------------|
+| `web` | the Web PCB page (fabrication, up to 14 layers, 4/4 mil, 6 mil rings, 13 mil inner-layer drill to copper, IPC class 2, no tented, blind or buried vias) and the quick-turn page (its assembly: 0201, 0.4 / 0.5 mm pitch, 20 through-hole parts) |
+| `turnkey_pro` | the Turnkey PRO page (fabrication and assembly, 2 to 8 layers, 6 mil rings, no tented vias, 80 holes per sq in, one BGA pitch) |
+| `custom` (default) | Sierra's general capability: the DFM handbook's tables (by start copper, 8 mil drill to copper, 6 mil hole to edge, 7 mil hole to hole, mask by colour), the overview page (30 layers, 20 x 30 in) and the assembly page (0.35 mm pitch, 01005) |
+| `micro` | the micro page (2/2 mil, 4 mil holes, 2 mil rings, 20:1, 0.75:1 laser vias) |
+
+A `default` branch is Sierra's general capability and applies to a service whose page gives no figure.
+Where a document states Sierra's own capability ("The following are Sierra Circuits drilling
+tolerances", "Sierra's capabilities"), the figure is published; where it recommends, the entry is
+`recommended` and listed only; advice without a figure (thermal spokes, teardrops for class 3) is
+guidance, shown with the rankings. Sierra publishes no stencil thickness by package: set `[dfm]
+stencil_mm`, or the paste check cannot check.
 
 ## Configuration
 
@@ -420,7 +543,10 @@ Every key has a default.
 [dfm]
 fab = "jlcpcb"                 # profile name or file
 mask_color = "green"           # black and white need a wider pad spacing at some fabricators
-assembly_service = "standard"  # which column of the assembler's table applies
+service = ""                   # the fabricator's service ([fab] services of the profile); "" = its default
+assembly_service = "standard"  # older configs: the assembly column of JLCPCB's table (service takes precedence)
+ipc_class = 2                  # IPC class the board is built to: a service may build some classes only
+edge_rails = false             # assembled with edge rails: parts and fiducials near the board edge are carried by them
 via_cover = ""                 # tented, plugged or filled, for vias the design does not mark; "" = the fabricator's default for vias in pads (an assumption)
 stencil_mm = 0.0               # the stencil thickness that will be ordered; 0 = the fabricator guide's choice (an assumption)
 hole_spacing = ""              # "centre": read hole-to-hole figures centre to centre (an assumption); "" = the profile's (wall to wall)

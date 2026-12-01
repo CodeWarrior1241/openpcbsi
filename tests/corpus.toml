@@ -1,7 +1,10 @@
 # Reference corpus (plan phase 0): real boards whose readings are recorded once from KiCad itself and
 # compared with every later reader. `python3 tests/harness/corpus.py build [NAME...]` writes
 # corpus/<name>/ (gitignored: the boards are not ours to publish). `source` may use environment
-# variables; an entry whose source is missing is skipped and reported.
+# variables; an entry whose source is missing is skipped and reported. A board from a repository gives
+# `repo`, `commit` and `file` (fetched into cache/corpus_src/); a board saved by a newer KiCad gives
+# `downgrade`, the kicad-cli that writes the 10.0 copy recorded. `built = true`: the board was
+# fabricated, so the manufacturing review runs on it as a test of its own false alarms (test 80).
 #
 # Each entry is recorded with:
 #   snapshot_pcbnew.json.gz   openpcbsi's snapshot through KiCad's pcbnew (the golden reading)
@@ -19,11 +22,13 @@ why = "8-layer FPGA board: custom pads (U10-U14), paste-only and mask-only pads,
 name = "antmicro_si"
 source = "${OPENPCBSI_ROOT}/cache/references/antmicro_si_de0b5922c3_5001f1a95c/si-simulation-test-board.kicad_pcb"
 why = "fabricated and measured board (#8); test 46's oracle board"
+built = true
 
 [[board]]
 name = "jetson_thor"
 source = "${KICAD_DEMOS}/jetson-agx-thor-baseboard/jetson-agx-thor-baseboard.kicad_pcb"
-why = "large dense board, 71 custom pads"
+why = "large dense board, 71 custom pads (Antmicro's Jetson AGX Thor baseboard, as KiCad ships it)"
+built = true
 ipc2581 = false        # kicad-cli's IPC-2581 export of this 85 MB board ran over 80 minutes
 
 [[board]]
@@ -45,3 +50,58 @@ why = "12 custom pads"
 name = "cm5_minima"
 source = "${KICAD_DEMOS}/cm5_minima/CM5_MINIMA_3.kicad_pcb"
 why = "connector-heavy board with oval holes"
+
+[[board]]
+name = "au7p_backplane"
+source = "${OPENPCBSI_AU7P_BACKPLANE_BOARD}"
+downgrade = "${BACKPLANE_KICAD_CLI}"
+why = "the AU7P FMC card as Backplane laid it out (KiCad 10.99 file, recorded from Backplane's own 10.0 copy)"
+
+[[board]]
+name = "antmicro_k410t"
+repo = "antmicro/kintex-410t-devboard"
+commit = "aeacd840ec3d5b4d93b789ccd99c30c50da11d71"
+file = "k410t-devboard.kicad_pcb"
+why = "Kintex-7 410T FPGA development board: FPGA BGA, DDR, high-speed links (88 MB)"
+ipc2581 = false        # as jetson_thor: the export of a board this size runs for over an hour
+built = true
+
+[[board]]
+name = "antmicro_lpddr4"
+repo = "antmicro/lpddr4-test-board"
+commit = "5c8b5d3c27d6f3e802dc2d9022a1b1e87b725e5b"
+file = "lpddr4-test-board.kicad_pcb"
+why = "Kintex-7 FPGA with LPDDR4 memory: FPGA and memory BGAs"
+built = true
+
+[[board]]
+name = "antmicro_orin"
+repo = "antmicro/jetson-orin-baseboard"
+commit = "34f0e7f5fbca441191e20ed55d93cf8614e12bed"
+file = "jetson-orin-baseboard.kicad_pcb"
+why = "Jetson Orin baseboard: dense, high-speed connectors"
+built = true
+
+[[board]]
+name = "antmicro_oculink"
+repo = "antmicro/oculink-10gbe-adapter"
+commit = "abfbcdadc1af2e11104028f391b94d634748a3f2"
+file = "oculink-to-10gbe-adapter.kicad_pcb"
+why = "OCuLink to 10GbE adapter: PCIe and 10GbE links"
+built = true
+
+[[board]]
+name = "antmicro_sdi"
+repo = "antmicro/sdi-fiber-adapter"
+commit = "e496cd34dfe9626a09184513fb3891cd92e85ed7"
+file = "sdi-fiber-adapter.kicad_pcb"
+why = "SDI over fiber adapter: 12G-SDI links"
+built = true
+
+[[board]]
+name = "antmicro_cm4"
+repo = "antmicro/cm4-baseboard"
+commit = "d248c2921e8e7f4c9b30c96ea5f376d9b2780f1e"
+file = "cm4-baseboard.kicad_pcb"
+why = "Raspberry Pi CM4/CM5 baseboard: connectors and power"
+built = true
