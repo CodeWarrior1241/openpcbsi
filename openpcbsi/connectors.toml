@@ -1,0 +1,41 @@
+# openpcbsi connector library: the inductance of mated board-to-board connectors (REQUIREMENTS SD10).
+#
+# A rail whose load is one of these connectors can say `package = { connector = "<name>" }`. openpcbsi then
+# counts the connector's pads on the rail's net (the power contacts in parallel) and uses
+#     l_nh = l_contact_nh / contacts
+# as the inductance beyond the load pins, with the entry's source. Mutual inductance between the power
+# contacts is ignored, which makes the figure low (optimistic for the connector), so the board is judged
+# over a wider band than the true one. `init` writes the line when a rail's load matches an entry.
+#
+# Each entry:
+#   title          what the connector pair is, and the mating it was characterised in
+#   match          fnmatch patterns (case-insensitive) on the footprint's library id or its value
+#   l_contact_nh   loop inductance of one mated power contact with its return, nH; the low end of the range
+#   l_contact_range_nh
+#   basis          "published" (the maker states it) or "derived" (worked out from the maker's published data)
+#   derivation     how, for a derived figure
+#   source         the document, its date and the table or figure; source_short for one line
+#   [<name>.document] title, date, file name, sha256 of the copy used, url where it is published
+#
+# Add an entry only with a source a reader can check. A connector with none is left as a comment in the
+# board's config, and its rail keeps the whole band.
+
+[samtec_adm6_adf6_5mm]
+title = "Samtec AcceleRate HD ADM6-xx-01.5 / ADF6-xx-03.5, 0.635 mm pitch, 5 mm mated stack (Kria K26/K24 SOM240)"
+match = ["*ADM6*01.5*", "*ADM6*01p5*", "*ADF6*03.5*", "*ADF6*03p5*"]
+l_contact_nh = 1.4
+l_contact_range_nh = [1.4, 2.0]
+basis = "derived"
+derivation = """Samtec publishes no inductance. Its characterisation report gives the mated propagation delay as 79-91 ps,
+including 2 x 4.085 mm of test-board trace on ITERA MT40 (Dk about 3.45: about 51 ps), so 28-40 ps through the
+connector and its footprint; the pairs are 100 ohm differential (GSSG), about 50 ohm per contact.
+L = Z x t = 1.4-2.0 nH per contact. Floor without the report: 5 mm in air at 50 ohm is 0.83 nH."""
+source = "Samtec High Speed Characterization Report, ADM6/ADF6 5 mm stack height, revision 2025-10-27, table 3 (propagation delay) and table 1 (differential impedance); delay definition on page 5"
+source_short = "Samtec HSC report 2025-10-27, tables 1 and 3"
+
+[samtec_adm6_adf6_5mm.document]
+title = "High Speed Characterization Report, ADM6-XXX-01.5-XXX-4-0-A / ADF6-XXX-03.5-XXX-4-0-A"
+date = "2025-10-27"
+file = "20251027_t-5677433_hsc_adm6-xxx-01p5-xxx-4-0-a_adf6-xxx-03p5-xxx-4-0-a.pdf"
+sha256 = "f1b4f8dc70b518e107a56c2770db115ebf48ac33d125f5e7a3999200864b1360"
+url = "https://www.samtec.com/products/adm6"

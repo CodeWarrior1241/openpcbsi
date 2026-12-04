@@ -39,7 +39,12 @@ measurements.
   current path; track heating and current per via.
 - **PDN impedance**: |Z(f)| at the loads against a target from ripple and step current inside each
   rail's band, an optional package and die model, the droop for a load step, plane resonances, and
-  a decoupling-capacitor optimiser.
+  a decoupling-capacitor optimiser. Where a rail states the inductance beyond its load pins (a
+  connector to a module, a package) with its source, the board is judged against the target only
+  where it can affect it, and against that inductance above; mated connectors with a sourced
+  inductance are in `openpcbsi/connectors.toml`, and `init` names one when a rail's load matches it.
+  A buck regulator's ripple at the loads is judged against the rail's noise limit. Inputs marked as
+  assumed give warnings, not fails. These apply with either PDN engine (openpcbsi's or KiPI).
 - **Thermal**: a 2.5D board temperature map from part dissipation and I²R heating.
 - **EMC**: a ranked list of likely radiators, for review.
 - **KiCad DRC**: KiCad's own design-rule check and schematic parity, run as part of the evaluation.
@@ -95,7 +100,7 @@ warnings (one of them needs a longer time cap).
 
 - `kicad-cli` of KiCad 10 on the `PATH` (it refills zones on a copy, runs DRC and plots files).
 - Python 3.11 or newer with numpy, scipy and matplotlib.
-- The file parsers: `deps/setup_parsers.sh` checks out kicad-monkey 2026.9.7 and KiCadFiles 1.0.5 at
+- The file parsers: `deps/setup_parsers.sh` checks out kicad-monkey 2026.12.4.post1 and KiCadFiles 1.0.5 at
   their pinned commits (`deps/parsers.lock`) and installs kicad-monkey's dependencies into `deps/`.
   openpcbsi reads boards with them; KiCad's own `pcbnew` Python module, which KiCad has deprecated,
   is no longer needed. It can still be used (`OPENPCBSI_READER=pcbnew`, KiCad's system `python3`).

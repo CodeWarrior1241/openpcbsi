@@ -21,7 +21,7 @@ import sys
 
 from . import padgeom
 
-SNAPSHOT_VERSION = 19  # 19: a trailing line break adds no line; 18: multi-line text, top and bottom alignment; 17: text variables resolved; 16: text pen clamped to a quarter of its size; 15: justified text offset, chamfered round corners, via pads kept where a pad overlaps; 14: zones on mask and paste layers, paste shapes; 13: silkscreen (silk); 12: copper graphics and text (copper_gfx); no-net copper is copper
+SNAPSHOT_VERSION = 20  # 20: KiCad 6 and 7 references and values (fp_text); 19: a trailing line break adds no line; 18: multi-line text, top and bottom alignment; 17: text variables resolved; 16: text pen clamped to a quarter of its size; 15: justified text offset, chamfered round corners, via pads kept where a pad overlaps; 14: zones on mask and paste layers, paste shapes; 13: silkscreen (silk); 12: copper graphics and text (copper_gfx); no-net copper is copper
                        # 11: coordinates kept to 1 nm (KiCad's unit), each standard pad's exact core and radius
                        #     (padgeom.core), each arc chord with its arc's centre and radius, padstacks per layer
                        # 10: footprint body outline (convex hull of its fabrication-layer shapes)
@@ -817,11 +817,16 @@ def kicad_cli_version():
 
 
 def cache_tag(rd):
-    """What a cached reading depends on besides the board's bytes: the reader, whether zones were
-    refilled, and the kicad-cli that refilled or downgraded them. A run with other settings reads the
-    board again instead of reusing (or poisoning) another's reading."""
+    """What a cached reading depends on besides the board's bytes: the reader (for the file reader, the
+    kicad-monkey version pinned in parsers.lock), whether zones were refilled, and the kicad-cli that
+    refilled or downgraded them. A run with other settings reads the board again instead of reusing (or
+    poisoning) another's reading."""
     refill = "norefill" if os.environ.get("OPENPCBSI_NO_REFILL") == "1" else "refill"
     cli = re.sub(r"[^0-9A-Za-z.]+", "-", kicad_cli_version())[:40]
+    if rd == "file":
+        from . import parse
+        km = re.sub(r"[^0-9A-Za-z.]+", "-", str(parse.lock()["kicad_monkey"]["version"]))[:24]
+        return f"{rd}{km}_{refill}_cli{cli}"
     return f"{rd}_{refill}_cli{cli}"
 
 

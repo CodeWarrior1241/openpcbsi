@@ -1,19 +1,19 @@
 # File parsers for openpcbsi (plan phase 2). Change a pin only on purpose, together with a run of the
 # corpus agreement tests (tests/acceptance.py, the corpus items).
 #
-# kicad-monkey: primary parser. Its repository is a monorepo; release 2026.9.7 is the commit
-# "release: prepare KiCad toolchain 2026.9.7" (tag kicad-cruncher-v2026.9.7). Its Python source
-# (src/py) is identical to src/py in the PyPI sdist kicad_monkey-2026.9.7.tar.gz, whose SHA-256 is
+# kicad-monkey: primary parser. Its repository is a monorepo; release 2026.12.4.post1 is the commit
+# tagged v2026.12.4.post1 (kicad-monkey and kicad-cruncher together). Its Python source (src/py) is
+# identical to src/py in the PyPI sdist kicad_monkey-2026.12.4.post1.tar.gz, whose SHA-256 is
 # recorded. setup_parsers.sh checks both: the sdist against sdist_sha256, and the clone's tracked files
 # under clone_tree against the sdist's files under sdist_tree (same file set, same bytes).
 [kicad_monkey]
 repo = "https://github.com/wavenumber-eng/kicad_monkey"
-version = "2026.9.7"
-commit = "4c029a39f38304ca4d39beddabb93c117bbb6653"
+version = "2026.12.4.post1"
+commit = "9f2d7709b7e0114a240fcab54ba2941f48a94dc2"
 dir = "kicad_monkey"
 python_path = "kicad_monkey/src/py"
-sdist_url = "https://files.pythonhosted.org/packages/0b/af/3e69c9f9445938302e734699918adadf6cb56fda65a19a6cb604ae5baf5f/kicad_monkey-2026.9.7.tar.gz"
-sdist_sha256 = "deaee71ac27d4bb423f7f81ac7d320fcb631ba59d7b63623132bfa20b7c7d3e4"
+sdist_url = "https://files.pythonhosted.org/packages/27/68/6d94359b47bbdfe9b4bb97b9dfd278a7842d655638c49403b9edcd1484aa/kicad_monkey-2026.12.4.post1.tar.gz"
+sdist_sha256 = "cc3e84de26503272829d8b9ab9a0d81f4387c14fa48eca08eeb5d53763065305"
 sdist_tree = "src/py"
 clone_tree = "src/py"
 license = "MIT"

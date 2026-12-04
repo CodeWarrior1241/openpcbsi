@@ -195,13 +195,16 @@ def run_loaded(b, cfg, ctx, checks=None, out_dir=None, label=None, log=print, ru
         from . import pdn
         log("G11/G12 PDN impedance" + (" (KiPI)" if use_kipi_pdn else "") + ", resonances, decoupling optimiser:")
         own = []
-        if not use_kipi_pdn or cross:
-            for name, rail in cfg["rails"].items():
-                if "ripple_pct" not in rail:
-                    continue
-                r = pdn.pdn_impedance(ctx, name, rail)
-                r["engine"] = "openpcbsi"
-                own.append(r)
+        for name, rail in cfg["rails"].items():
+            if "ripple_pct" not in rail:
+                continue
+            # with KiPI and no cross-check, openpcbsi's network still gives the switching ripple (SD11), which
+            # needs the complex transfer impedance at the regulator's harmonics that KiPI's sweep does not give
+            if use_kipi_pdn and not cross and not rail.get("switching"):
+                continue
+            r = pdn.pdn_impedance(ctx, name, rail)
+            r["engine"] = "openpcbsi"
+            own.append(r)
         ob = {r["rail"]: r for r in own}
         if use_kipi_pdn:
             rows = kipi_bridge.pdn_rows(ctx, kres, krail_vrm)
@@ -211,6 +214,8 @@ def run_loaded(b, cfg, ctx, checks=None, out_dir=None, label=None, log=print, ru
                     r["optimiser"] = dict(o["optimiser"], engine="openpcbsi network")
                 if o.get("resonances"):
                     r["resonances_openpcbsi"] = o["resonances"]
+                if o.get("ripple"):
+                    r["ripple"] = dict(o["ripple"], engine="openpcbsi network")
                 log(f"  {r['rail']:10s} Zt {r.get('target_ohm', 0)*1000:7.2f} mOhm  KiPI max |Z| {r.get('max_Z_ohm', 0)*1000:8.2f} mOhm "
                     f"({r.get('max_ratio', 0):.2f} x) at {r.get('f_at_max_hz', 0)/1e6:6.1f} MHz, {r.get('caps')} caps, "
                     f"plane C {r.get('plane_capacitance_nf')} nF"
@@ -224,6 +229,12 @@ def run_loaded(b, cfg, ctx, checks=None, out_dir=None, label=None, log=print, ru
                     f"({r.get('max_ratio', 0):.2f} x) at {r.get('f_at_max_hz', 0)/1e6:6.1f} MHz;  optimiser: "
                     f"{'meets' if opt.get('met') else 'does not meet'} target with +{opt.get('add')}"
                     + (f", could drop {opt.get('removable')}" if opt.get("removable") else ""))
+                sp, rp = r.get("split") or {}, r.get("ripple") or {}
+                if sp.get("f_split_hz"):
+                    log(f"  {'':10s} split at {sp['f_split_hz']/1e6:.1f} MHz ({sp['l_nh']:g} nH beyond the pins); above it |Z| is "
+                        f"at most {sp.get('max_ratio_beyond', 0):.2f} x that w L")
+                if rp.get("ripple_mv_pp") is not None:
+                    log(f"  {'':10s} switching ripple {rp['ripple_mv_pp']:.1f} mV p-p (limit {rp['limit_mv_pp']:.1f} mV)")
             report["checks"]["pdn"] = {"spec": "G11/G12", "engine": "openpcbsi", "rails": own, "validation": validate.status(CACHE, "pdn")}
     if kres is not None:
         report["kipi"] = {"lock": kipi_bridge.lock(), "setup": ksetup, "seconds": kres.get("seconds"),

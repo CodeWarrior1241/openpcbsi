@@ -45,6 +45,18 @@ def _enum(v):
     return s.split(".")[-1].lower()
 
 
+def _fp_field(fp, name):
+    """A footprint's Reference or Value: a `(property ...)` from KiCad 8 on, an `(fp_text reference|value ...)`
+    in KiCad 6 and 7 files (read without one, every part of a KiCad 6 board had an empty reference)."""
+    v = fp.get_property_value(name)
+    if v:
+        return str(v)
+    for t in getattr(fp, "fp_texts", None) or []:
+        if str(getattr(t, "text_type", "") or "").lower() == name.lower():
+            return str(t.text or "")
+    return ""
+
+
 def _raw_items(sx, head):
     return [it for it in (sx or [])[1:] if isinstance(it, list) and it and str(it[0]) == head]
 
@@ -278,10 +290,10 @@ def _copper_gfx(pcb, copper, silk=False, tvars=None):
             raise InputError(f"a text box on {g.layer}: not read by the file reader; run with OPENPCBSI_READER=pcbnew")
     for fp in pcb.footprints:
         tf = _xform(fp)
-        ref = fp.get_property_value("Reference") or ""
+        ref = _fp_field(fp, "Reference")
         lib = str(getattr(fp, "library_link", "") or "")
         fvars = {str(q.name).upper(): str(q.value) for q in (fp.properties or []) if getattr(q, "name", None)}
-        fvars.update(REFERENCE=ref, VALUE=fp.get_property_value("Value") or "", FOOTPRINT_LIBRARY=lib.partition(":")[0],
+        fvars.update(REFERENCE=ref, VALUE=_fp_field(fp, "Value"), FOOTPRINT_LIBRARY=lib.partition(":")[0],
                      FOOTPRINT_NAME=lib.partition(":")[2])
         for g in fp.fp_lines + fp.fp_arcs + fp.fp_rects + fp.fp_circles + fp.fp_polys + list(getattr(fp, "fp_curves", []) or []):
             if getattr(g, "layer", None) in copper:
@@ -477,7 +489,7 @@ def extract(board_path, refill_dir=None):
     board_ratio = float(getattr(pcb, "pad_to_paste_clearance_ratio", 0.0) or 0.0)
     for fp in pcb.footprints:
         tf = _xform(fp)
-        ref = fp.get_property_value("Reference") or ""
+        ref = _fp_field(fp, "Reference")
         fields = {p.name: p.value for p in fp.properties if p.name not in ("Reference", "Value", "Footprint") and p.value}
         attrs = set(fp.attr or [])
         side = "B" if fp.layer == "B.Cu" else "F"
@@ -586,7 +598,7 @@ def extract(board_path, refill_dir=None):
         allpts = [q for r_ in fpads for poly in r_["poly"] for q in poly[0]] + [q for c in fab for q in c]
         bb = ([min(q[0] for q in allpts), min(q[1] for q in allpts), max(q[0] for q in allpts), max(q[1] for q in allpts)]
               if allpts else [fp.at_x, fp.at_y, fp.at_x, fp.at_y])
-        fps.append({"ref": ref, "value": fp.get_property_value("Value") or "", "fpid": fp.library_link or "",
+        fps.append({"ref": ref, "value": _fp_field(fp, "Value"), "fpid": fp.library_link or "",
                     "x": fp.at_x, "y": fp.at_y, "rot": float(fp.at_angle or 0.0), "side": side,
                     "dnp": "dnp" in attrs or _dnp_field(fields), "fields": fields, "courtyard": crt, "smd": "smd" in attrs,
                     "placed": not ({"exclude_from_pos_files", "board_only"} & attrs), "in_pos": "exclude_from_pos_files" not in attrs,

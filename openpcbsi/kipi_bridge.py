@@ -461,8 +461,11 @@ def pdn_rows(ctx, res, rail_vrm):
         mag = np.array(pr["z_mag"])
         zt = pr["target_ohm"]
         fmax_t = pr["target_hz"] or f.max()
-        band = f <= fmax_t
-        viol = (mag > zt) & band
+        # the same band and SD10 split as openpcbsi's own engine (pdn.rail_band, pdn.band_verdict)
+        from . import pdn
+        rail = ctx.cfg["rails"][name]
+        band, bh = pdn.rail_band(f, rail, fmax_t)
+        _, verdict = pdn.band_verdict(f, mag, zt, band, pdn.rail_package(ctx, rail))
         res_ = []
         for i in range(1, len(f) - 1):
             if mag[i] > mag[i - 1] and mag[i] > mag[i + 1] and mag[i] > 0.3 * zt:
@@ -470,9 +473,7 @@ def pdn_rows(ctx, res, rail_vrm):
         rows.append({"rail": name, "net": ctx.cfg["rails"][name]["net"], "engine": "kipi", "vrm": vrm,
                      "target_ohm": round(zt, 5), "target_fmax_hz": fmax_t, "caps": len(r["caps"]),
                      "missing_caps": r["missing_caps"], "freqs_hz": f.tolist(), "Z_ohm": mag.tolist(),
-                     "max_Z_ohm": round(float(mag[band].max()), 5), "f_at_max_hz": float(f[band][int(np.argmax(mag[band]))]),
-                     "max_ratio": round(float((mag[band] / zt).max()), 3),
-                     "violation_band_hz": [float(f[viol].min()), float(f[viol].max())] if viol.any() else None,
+                     "band_hz": [float(bh[0]), float(bh[1])], **verdict,
                      "plane_capacitance_nf": round((r["plane_capacitance_f"] or 0) * 1e9, 3),
                      "resonances": res_, "solve_s": r["solve_s"], "warnings": r["warnings"][:5]})
     return rows

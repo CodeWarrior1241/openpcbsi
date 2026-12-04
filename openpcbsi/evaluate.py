@@ -216,28 +216,77 @@ def judge_dc(rep, cfg):
     return out, d.get("validation")
 
 
+PDN_INPUTS = ("ripple_pct", "step_a")      # rail inputs that set the PDN target; `assumed` may name them (SD12)
+
+
 def judge_pdn(rep, cfg):
-    """G11: |Z| at the loads against V * ripple / step, up to [pdn] target_fmax_hz."""
+    """G11: |Z| at the loads against V * ripple / step, up to [pdn] target_fmax_hz, and below a sourced
+    inductance's split frequency (SD10); above the split, |Z| against that inductance's w L (warn only).
+    SD11: a switching regulator's ripple at the loads against V * ripple_pct. SD12: a verdict that rests
+    on an input the config marks as assumed (`assumed = [...]`, or an assumed current) is at most `warn`."""
     d = rep["checks"].get("pdn")
     if not d:
         return [], None
     out = []
+    validated = d.get("validation") == "validated"
     for r in d.get("rails", []):
         if r.get("problem") or r.get("max_ratio") is None:
             if r.get("problem"):
                 out.append(_f("pdn", "SD", "G11", "warn", f"{r['rail']}: not evaluated: {r['problem']}", [r.get("net")],
                               extra="problem"))
             continue
+        rail = cfg["rails"].get(r["rail"], {})
+        assumed = [k for k in rail.get("assumed", []) if k in PDN_INPUTS]
+        if rail.get("current_assumed"):
+            assumed.append("current_a")
+        why = f" (assumed: {', '.join(assumed)})" if assumed else ""
         ratio = r["max_ratio"]
         sev = "fail" if ratio > 1.0 else "pass"
-        rail = cfg["rails"].get(r["rail"], {})
-        if rail.get("current_assumed") and sev == "fail":
+        if assumed and sev == "fail":
             sev = "warn"
         f_at = r.get("f_at_max_hz")
+        sp = r.get("split") or {}
+        upto = (f" up to {sp['f_split_hz'] / 1e6:.1f} MHz, where the {sp['l_nh']:g} nH beyond the pins alone reaches the target"
+                if sp.get("f_split_hz") else "")
         msg = (f"{r['rail']}: max |Z| {r.get('max_Z_ohm', 0) * 1000:.2f} mOhm = {ratio:.2f} x the target "
-               f"{r.get('target_ohm', 0) * 1000:.2f} mOhm" + (f" at {f_at / 1e6:.1f} MHz" if f_at else ""))
+               f"{r.get('target_ohm', 0) * 1000:.2f} mOhm" + (f" at {f_at / 1e6:.1f} MHz" if f_at else "") + upto + why)
         out.append(_f("pdn", "SD", "G11", sev, msg, [r.get("net")], [r.get("vrm")], value=round(ratio, 3), limit=1.0,
                       unit="x target", evidence=f"pdn_{r['rail']}.png", extra="z"))
+        if sp.get("problem"):
+            out.append(_f("pdn", "SD", "SD10", "warn", f"{r['rail']}: inductance beyond the pins not resolved: {sp['problem']}; "
+                          "the band is not divided", [r.get("net")], extra="split_problem"))
+        if r.get("caps_unread"):
+            u = r["caps_unread"]
+            out.append(_f("pdn", "SD", "G11", "warn",
+                          f"{r['rail']}: {len(u)} capacitor(s) on the rail left out of the model, their value unreadable: "
+                          + ", ".join(u[:8]) + (" ..." if len(u) > 8 else ""), [r.get("net")], extra="caps_unread"))
+        if sp.get("max_ratio_beyond") is not None:
+            q = sp["max_ratio_beyond"]
+            out.append(_f("pdn", "SD", "SD10", "warn" if q > 1.0 else "pass",
+                          f"{r['rail']}: above {sp['f_split_hz'] / 1e6:.1f} MHz the board's |Z| is at most {q:.2f} x the "
+                          f"{sp['l_nh']:g} nH beyond the pins (worst {sp['Z_at_max_beyond_ohm'] * 1000:.1f} against "
+                          f"{sp['wL_at_max_beyond_ohm'] * 1000:.1f} mOhm at {sp['f_at_max_beyond_hz'] / 1e6:.1f} MHz)"
+                          + ("; there the board is the larger part of the path to the load" if q > 1.0 else ""),
+                          [r.get("net")], value=q, limit=1.0, unit="x wL beyond", evidence=f"pdn_{r['rail']}.png", extra="beyond"))
+        rp = r.get("ripple")
+        if rp and rp.get("problem"):
+            out.append(_f("pdn", "SD", "SD11", "warn", f"{r['rail']}: ripple not evaluated: {rp['problem']}", [r.get("net")],
+                          extra="ripple"))
+        elif rp:
+            lim, v = rp["limit_mv_pp"], rp["ripple_mv_pp"]
+            sev = "fail" if v > lim else "pass"
+            cap = [] if rp.get("source") else ["no source for the switching data"]
+            if "ripple_pct" in assumed:
+                cap.append("ripple_pct assumed")
+            if not validated:
+                cap.append("PDN solver unvalidated")
+            if sev == "fail" and cap:
+                sev = "warn"
+            out.append(_f("pdn", "SD", "SD11", sev,
+                          f"{r['rail']}: switching ripple at the loads {v:.1f} mV p-p against {lim:.1f} mV "
+                          f"({rp['inductor_ripple_a_pp']:.2f} A p-p in {rp['l_uh']:g} uH at {rp['fsw_hz'] / 1e3:.0f} kHz, "
+                          f"{rp['vin']:g} to {rp['vout']:g} V)" + (f" ({'; '.join(cap)})" if cap else ""),
+                          [r.get("net")], [r.get("vrm")], value=v, limit=lim, unit="mV p-p", extra="ripple"))
     return out, d.get("validation")
 
 

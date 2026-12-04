@@ -1,4 +1,4 @@
-"""openpcbsi acceptance tests: one or more per gap item (#1-#36) and per manufacturing check (#37-#57, #72-#78). Each test builds its own boards with a
+"""openpcbsi acceptance tests: one or more per gap item (#1-#36) and per manufacturing check (#37-#57, #72-#78), and for the PDN inputs (#81-#83). Each test builds its own boards with a
 known answer (tests/harness/boards.py), runs openpcbsi as a user would, and compares with an oracle:
 the planted defect, a closed-form result, an independent solver, or a physics invariant.
 
@@ -2299,7 +2299,173 @@ def t79_config_beside():
     return ok("init wrote the config beside the board; evaluate and dfm used it without -c; -c overrode it; a copy elsewhere was detected afresh")
 
 
-@case(80, "Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)
+@case(81, "PDN: a sourced inductance beyond the pins divides the band (target below, w L above, warn only); assumed inputs give at most warn; switching ripple matches dI/(8fC) and dI R")
+def t81_pdn_split_ripple():
+    d = out_dir("t81")
+    b = boards.rail_board(d, "split", second_rail=True)
+    rail = 'v = {v}\ntol_pct = 3.0\ncurrent_a = 1.0\nsource = "{src}"\nloads = ["{load}"]\nripple_pct = 3.0\n'
+    cfg = toml(os.path.join(d, "p.toml"),
+               "[rails.V18]\nnet = \"+1V8\"\n" + rail.format(v=1.8, src="U1", load="U2") +
+               'step_a = 0.5\nassumed = ["step_a"]\npackage = { l_nh = 2.0, source = "test: 2 nH beyond the pins" }\n'
+               'switching = { fsw_khz = 500, vin = 5.0, l_uh = 2.2, source = "test" }\n'
+               "[rails.V18N]\nnet = \"+1V8\"\n" + rail.format(v=1.8, src="U1", load="U2") +
+               "step_a = 0.5\npackage = { l_nh = 2.0 }\n"
+               "[rails.V33]\nnet = \"+3V3\"\n" + rail.format(v=3.3, src="U3", load="U4") +
+               'step_a = 0.01\npackage = { l_nh = 500.0, source = "test: 500 nH beyond the pins" }\n'
+               'switching = { fsw_khz = 500, vin = 5.0, source = "test" }\n'
+               '[engines]\ndc = "openpcbsi"\npdn = "openpcbsi"\n')
+    r = evaluate(b, "-c", cfg, "--checks", "pdn", "--no-drc")
+    need(r["rep"], f"no report: {r['err'][-300:]}")
+    rows = {x["rail"]: x for x in r["rep"]["checks"]["pdn"]["rails"]}
+    fs = ev_findings(r["ev"], "pdn")
+    by = lambda rail, req: [f for f in fs if f["reason"].startswith(rail + ":") and f["requirement"] == req]
+    # V18: split at Zt / (2 pi L); the fixture has no capacitors, so it is over the target below the split (fail,
+    # made warn by the assumed step) and its inductance is far above 2 nH beyond the split (warn)
+    zt = 1.8 * 0.03 / 0.5
+    sp = rows["V18"].get("split") or {}
+    want = zt / (2 * math.pi * 2e-9)
+    need(sp.get("f_split_hz") and abs(sp["f_split_hz"] - want) / want < 1e-6, f"V18 split {sp.get('f_split_hz')}, want {want:.4g}")
+    need(rows["V18"]["f_at_max_hz"] <= want * 1.0001, f"V18 judged above its split: {rows['V18']['f_at_max_hz']}")
+    g = by("V18", "G11")
+    need(g and g[0]["severity"] == "warn" and "assumed: step_a" in g[0]["reason"], f"V18 target verdict: {[(f['severity'], f['reason']) for f in g]}")
+    bw = by("V18", "SD10")
+    need(bw and bw[0]["severity"] == "warn", f"V18 beyond the split: {[(f['severity'], f['reason']) for f in bw]}")
+    # V18N: the same rail with an unsourced inductance: band not divided, verdict a fail (nothing assumed)
+    need(not (rows["V18N"].get("split") or {}).get("f_split_hz"), f"unsourced inductance divided the band: {rows['V18N'].get('split')}")
+    gn = by("V18N", "G11")
+    need(gn and gn[0]["severity"] == "fail" and not by("V18N", "SD10"), f"V18N: {[(f['severity'], f['reason']) for f in gn]}")
+    # V33: 500 nH beyond the pins is far above the board's own inductance: passes both sides of the split
+    need([f["severity"] for f in by("V33", "G11")] == ["pass"] and [f["severity"] for f in by("V33", "SD10")] == ["pass"],
+         f"V33: {[(f['requirement'], f['severity'], f['reason']) for f in by('V33', 'G11') + by('V33', 'SD10')]}")
+    # ripple: computed on V18 against 1.8 V x 3 %; V33 has no inductance (its source is not an inductor): reported
+    rp = rows["V18"].get("ripple") or {}
+    need(rp.get("ripple_mv_pp", 0) > 0 and abs(rp.get("limit_mv_pp", 0) - 54.0) < 1e-6, f"V18 ripple: {rp}")
+    need(by("V18", "SD11"), "no ripple verdict on V18")
+    need((rows["V33"].get("ripple") or {}).get("problem") and by("V33", "SD11")[0]["severity"] == "warn",
+         f"V33 ripple without an inductance: {rows['V33'].get('ripple')}")
+    # closed forms of the ripple synthesis
+    sys.path.insert(0, ROOT)
+    from openpcbsi.pdn import switching_ripple
+    c = switching_ripple(lambda f: 1 / (2j * math.pi * f * 22e-6), 500e3, 12.0, 5.0, 3.3e-6)
+    cref = c["inductor_ripple_a_pp"] / (8 * 500e3 * 22e-6) * 1e3
+    need(abs(c["ripple_mv_pp"] - cref) / cref < 0.01, f"ripple into 22 uF {c['ripple_mv_pp']} mV, want {cref:.3f}")
+    rr = switching_ripple(lambda f: 0.01, 500e3, 12.0, 5.0, 3.3e-6)
+    rref = rr["inductor_ripple_a_pp"] * 10
+    need(abs(rr["ripple_mv_pp"] - rref) / rref < 0.02, f"ripple into 10 mOhm {rr['ripple_mv_pp']} mV, want {rref:.3f}")
+    return ok(f"split {sp['f_split_hz'] / 1e6:.2f} MHz; V18 warn (assumed) + beyond warn {sp.get('max_ratio_beyond')} x; "
+              f"unsourced not divided (fail); V33 pass both; ripple {rp['ripple_mv_pp']:.1f} mV; 22 uF {c['ripple_mv_pp']:.2f} "
+              f"({cref:.2f}), 10 mOhm {rr['ripple_mv_pp']:.2f} ({rref:.2f}) mV")
+
+
+@case(82, "PDN inputs: KiPI rows get the same band and split as openpcbsi's engine; a KiCad 6 board's references and values are read; values in library-name style are parsed; unreadable capacitors are named")
+def t82_pdn_inputs():
+    d = out_dir("t82")
+    sys.path.insert(0, ROOT)
+    from types import SimpleNamespace
+    from openpcbsi import kipi_bridge, pdn, run as orun
+    # KiPI: a synthetic AC result, a pure 129 pH at the load against 33.3 mOhm (crosses at 41 MHz), with
+    # 0.233 nH sourced beyond the pins (split at 22.8 MHz): judged below the split it passes; above, 0.55 x w L
+    f = np.logspace(5, 9, 200)
+    z = 2 * np.pi * f * 129e-12 + 1e-3
+    zt = 5.0 * 0.01 / 1.5
+    rail = {"net": "+5V", "v": 5.0, "ripple_pct": 1.0, "step_a": 1.5, "current_a": 3.0,
+            "package": {"l_nh": 0.233, "source": "test"}}
+    res = {"ac": {"VRM": {"freqs_hz": f.tolist(), "caps": [], "missing_caps": [], "plane_capacitance_f": 0.0, "solve_s": 0.0,
+                          "warnings": [], "probes": [{"name": "R5", "z_mag": z.tolist(), "target_ohm": zt, "target_hz": 1e8}]}}}
+    row = kipi_bridge.pdn_rows(SimpleNamespace(cfg={"rails": {"R5": rail}}), res, {"R5": "VRM"})[0]
+    sp = row.get("split") or {}
+    want = zt / (2 * np.pi * 0.233e-9)
+    need(sp.get("f_split_hz") and abs(sp["f_split_hz"] - want) / want < 1e-6, f"KiPI row not split: {sp}")
+    need(row["max_ratio"] < 1.0 and 0.5 < sp.get("max_ratio_beyond", 0) < 0.6,
+         f"KiPI row: {row['max_ratio']} x target below, {sp.get('max_ratio_beyond')} x w L above (want < 1 and ~0.55)")
+    rail2 = dict(rail, package={"l_nh": 0.233})
+    row2 = kipi_bridge.pdn_rows(SimpleNamespace(cfg={"rails": {"R5": rail2}}), res, {"R5": "VRM"})[0]
+    need(row2["max_ratio"] > 2.0 and not (row2.get("split") or {}).get("f_split_hz"),
+         f"unsourced KiPI row: {row2['max_ratio']}, {row2.get('split')}")
+    # values in library-name style; ratings and package codes are not values
+    want_v = {"C_47u_0805": 47e-6, "C_10u_25V_0603": 10e-6, "R_0R_22.4A_0603": 0.0, "L_3u3_5.9A_XEL4030": 3.3e-6,
+              "R_2k2_0402": 2200.0, "4.7u 6.3V": 4.7e-6, "10mR": 0.01, "C_0603": None, "TPS565208DDCR": None}
+    bad = {}
+    for s, v in want_v.items():
+        g = pdn.parse_value(s)
+        if (v is None and g is not None) or (v is not None and (g is None or abs(g - v) > 1e-9 * max(1.0, v))):
+            bad[s] = g
+    need(not bad, f"values read wrong: {bad}")
+    # a KiCad 6 board: references and values come from fp_text; the capacitor with no readable value is named
+    p, parts = boards.kicad6_board(d)
+    cfg = toml(os.path.join(d, "c.toml"), '[board]\nreference_nets = ["GND"]\n')
+    b, cf, cx = orun.load(p, cfg, refresh=True)
+    got = sorted((f["ref"], f["value"]) for f in b.fps.values())
+    need(got == sorted(parts), f"KiCad 6 references and values: {got}, want {sorted(parts)}")
+    unread = []
+    caps = pdn.cap_models(cx, "+1V8", unread)
+    need(sorted(c["ref"] for c in caps) == ["C1", "C2", "C3"] and unread == ["C4 ('C_0603')"],
+         f"capacitors modelled {[c['ref'] for c in caps]}, unread {unread}")
+    return ok(f"KiPI split {sp['f_split_hz'] / 1e6:.1f} MHz, {row['max_ratio']} x below, {sp['max_ratio_beyond']} x w L above; "
+              f"unsourced {row2['max_ratio']} x; {len(want_v)} values; KiCad 6: {len(got)} references and values; C4 named unreadable")
+
+
+@case(83, "PDN drafts and connector library: init finds a buck rail from its inductor (switch node not a rail, supervisor not a regulator), drafts assumed, switching and the library's connector; the library gives L per contact / pads on the net")
+def t83_pdn_drafts_library():
+    d = out_dir("t83")
+    sys.path.insert(0, ROOT)
+    import tomllib
+    from openpcbsi import connectors
+    need(not connectors.lint(), f"connector library: {connectors.lint()}")
+    b = boards.som_board(d)
+    rc, so, se, dt = run(["init", b])
+    cp = b[:-len(".kicad_pcb")] + ".openpcbsi.toml"
+    need(rc == 0 and os.path.exists(cp), f"init: rc {rc}, {se[-300:]}")
+    text = open(cp).read()
+    cfg = tomllib.loads(text)
+    rails = {r["net"]: (k, r) for k, r in cfg.get("rails", {}).items()}
+    need("+5V_SOM" in rails and "SW_5V" not in rails, f"rails drafted: {sorted(rails)}")
+    key, r5 = rails["+5V_SOM"]
+    need(r5["source"] == "L1" and "J1" in r5["loads"], f"+5V_SOM: source {r5['source']}, loads {r5['loads']} (want L1 and J1)")
+    need("U3" not in [r for _, (k, x) in rails.items() for r in [x["source"]]], "the supervisor U3 was taken for a regulator")
+    need(r5.get("package") == {"connector": "samtec_adm6_adf6_5mm", "ref": "J1"}, f"package drafted: {r5.get('package')}")
+    block = text.split(f"[rails.{key}]")[1].split("\n[")[0]
+    need("# assumed = " in block and "# switching = " in block and "U1 (TPS565208DDCR)" in block,
+         f"drafted comments for {key}:\n{block}")
+    # the library resolves at evaluation: 1.4 nH per contact over J1's six pads on the rail, with its source
+    cfg2 = toml(os.path.join(d, "p.toml"), f"""
+[rails.S5]
+net = "+5V_SOM"
+v = 5.0
+tol_pct = 5.0
+current_a = 3.0
+source = "L1"
+loads = ["J1"]
+ripple_pct = 1.0
+step_a = 1.5
+package = {{ connector = "samtec_adm6_adf6_5mm", ref = "J1" }}
+[rails.S5X]
+net = "+5V_SOM"
+v = 5.0
+tol_pct = 5.0
+current_a = 3.0
+source = "L1"
+loads = ["J1"]
+ripple_pct = 1.0
+step_a = 1.5
+package = {{ connector = "no_such_connector" }}
+""")
+    r = evaluate(b, "-c", cfg2, "--checks", "pdn", "--no-drc")
+    need(r["rep"], f"no report: {r['err'][-300:]}")
+    rows = {x["rail"]: x for x in r["rep"]["checks"]["pdn"]["rails"]}
+    sp = rows["S5"].get("split") or {}
+    need(sp.get("contacts") == 6 and abs(sp.get("l_nh", 0) - 1.4 / 6) < 1e-3 and "connectors.toml" in (sp.get("source") or ""),
+         f"library resolution: {sp}")
+    want = 5.0 * 0.01 / 1.5 / (2 * math.pi * sp["l_nh"] * 1e-9)
+    need(abs(sp["f_split_hz"] - want) / want < 1e-6, f"split {sp['f_split_hz']}, want {want:.4g}")
+    bad = [f for f in ev_findings(r["ev"], "pdn") if f["reason"].startswith("S5X:") and "not resolved" in f["reason"]]
+    need(bad and bad[0]["severity"] == "warn" and not (rows["S5X"].get("split") or {}).get("f_split_hz"),
+         f"unknown connector: {rows['S5X'].get('split')}, {[f['reason'] for f in bad]}")
+    return ok(f"init: {key} from L1 to {r5['loads']}, package and switching drafted; library {sp['l_nh']} nH "
+              f"({sp['contacts']} contacts), split {sp['f_split_hz'] / 1e6:.1f} MHz; unknown connector warned, band whole")
+
+
+@case(80,"Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)
 def t80_built_boards():
     sys.path.insert(0, os.path.join(ROOT, "tests", "harness"))
     import corpus

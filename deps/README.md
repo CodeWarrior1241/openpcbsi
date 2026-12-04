@@ -83,7 +83,7 @@ there, onto a copy of the board project, not into a board folder another tool ow
 
 | Path | What |
 |------|------|
-| `parsers.lock` | The pins: kicad-monkey 2026.9.7 (commit 4c029a39) and KiCadFiles 1.0.5 (tag v1.0.5), each with the URL and SHA-256 of its PyPI sdist, and the hashed requirement file for kicad-monkey's dependencies. |
+| `parsers.lock` | The pins: kicad-monkey 2026.12.4.post1 (commit 9f2d7709) and KiCadFiles 1.0.5 (tag v1.0.5), each with the URL and SHA-256 of its PyPI sdist, and the hashed requirement file for kicad-monkey's dependencies. |
 | `requirements/parsers.in`, `.txt` | kicad-monkey's dependencies at exact versions; the `.txt` adds the wheels' SHA-256s. |
 | `setup_parsers.sh` | Clones both at the pinned commits and checks each against its sdist: the sdist's SHA-256 must equal `sdist_sha256`, and the clone's tracked files under `clone_tree` must equal the sdist's files under `sdist_tree`, file for file and byte for byte (the git commit is what is imported; the sdist is the published release it must match). Installs the dependencies into `parsers-site/` by hash (`--no-deps`: the host's numpy is used), checks the site against the pins and RECORD hashes, smoke-tests the imports. `--check` does all the checks and installs nothing. The sdists are cached in `.pip-cache/sdist/` and re-hashed on every run. |
 | `kicad_monkey/` | Clone of wavenumber-eng/kicad_monkey: the primary reader (openpcbsi/parse/monkey.py). |

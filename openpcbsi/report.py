@@ -100,8 +100,17 @@ def z_chart(rail, out_dir, other=None, labels=("A", "B")):
         ax.legend(loc="upper left")
     zt = rail["target_ohm"] * 1000
     fm = rail.get("target_fmax_hz", f.max())
-    ax.plot([f.min(), fm], [zt, zt], color=INK2, lw=1.2, ls="--")
-    ax.text(f.min() * 1.15, zt * 1.12, f"target {zt:.1f} mOhm (to {fm/1e6:.0f} MHz)", color=INK2, fontsize=8)
+    sp = rail.get("split") or {}
+    fs = sp.get("f_split_hz")
+    if fs and fs < fm:
+        # SD10: the target up to the split, then w L of the inductance beyond the pins up to the band's end
+        ax.plot([f.min(), fs], [zt, zt], color=INK2, lw=1.2, ls="--")
+        ax.plot([fs, fm], [zt, zt * fm / fs], color=INK2, lw=1.2, ls=":")
+        ax.text(f.min() * 1.15, zt * 1.12, f"target {zt:.1f} mOhm (to {fs/1e6:.1f} MHz), then wL of "
+                f"{sp['l_nh']:g} nH beyond the pins (to {fm/1e6:.0f} MHz)", color=INK2, fontsize=8)
+    else:
+        ax.plot([f.min(), fm], [zt, zt], color=INK2, lw=1.2, ls="--")
+        ax.text(f.min() * 1.15, zt * 1.12, f"target {zt:.1f} mOhm (to {fm/1e6:.0f} MHz)", color=INK2, fontsize=8)
     ax.set_xlabel("frequency (Hz)")
     ax.set_ylabel("|Z| at the load balls (mOhm)")
     ax.set_title(f"{rail['rail']}: PDN impedance", color=INK, loc="left")
@@ -288,9 +297,13 @@ def write_html(report, out_dir, images, zcharts):
                      "network. The charts overlay KiPI (A) and openpcbsi (B).</p>")
         rows = [dict(x, add=(x.get("optimiser") or {}).get("add"), met=(x.get("optimiser") or {}).get("met"),
                      removable=(x.get("optimiser") or {}).get("removable"),
+                     split_mhz=round((x.get("split") or {}).get("f_split_hz") / 1e6, 1) if (x.get("split") or {}).get("f_split_hz") else None,
+                     beyond_ratio=(x.get("split") or {}).get("max_ratio_beyond"),
+                     ripple_mv_pp=(x.get("ripple") or {}).get("ripple_mv_pp"),
                      resonances_mhz=[round(q["f_hz"] / 1e6, 1) for q in x.get("resonances", [])]) for x in r["rails"]]
-        H.append(_t(rows, ["rail", "caps", "target_ohm", "max_Z_ohm", "f_at_max_hz", "max_ratio", "resonances_mhz", "add", "met", "removable"],
-                    num=("caps", "target_ohm", "max_Z_ohm", "f_at_max_hz", "max_ratio")))
+        H.append(_t(rows, ["rail", "caps", "target_ohm", "max_Z_ohm", "f_at_max_hz", "max_ratio", "split_mhz", "beyond_ratio",
+                           "ripple_mv_pp", "resonances_mhz", "add", "met", "removable"],
+                    num=("caps", "target_ohm", "max_Z_ohm", "f_at_max_hz", "max_ratio", "beyond_ratio", "ripple_mv_pp")))
         H.append("<div class=grid>" + "".join(f"<img src='{html.escape(p, quote=True)}' alt='impedance of {html.escape(n, quote=True)}' "
                                               "loading=lazy>" for n, p in zcharts.items()) + "</div>")
     if c.get("crosstalk"):

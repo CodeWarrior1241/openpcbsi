@@ -42,12 +42,22 @@ def _pad_dist(p, x, y):
     return d
 
 
+_VALUE_TOKEN = re.compile(r"([0-9]+(?:\.[0-9]+)?)([pnumkMR])([0-9]*)(?:F|H|R|Ω|ohm)?$")
+
+
 def parse_value(s):
-    """'100n' -> 1e-7, '4.7u 6.3V' -> 4.7e-6, '10mR' -> 0.01, '1R' -> 1."""
+    """'100n' -> 1e-7, '4.7u 6.3V' -> 4.7e-6, '10mR' -> 0.01, '1R' -> 1. Values written as library names,
+    'C_47u_0805', 'C_10u_25V_0603', 'R_0R_22.4A_0603', 'L_3u3_5.9A_XEL4030' (Antmicro's style): the first
+    underscore-separated part with a multiplier (a rating such as 25V or a package code such as 0603 has none)."""
     if not s:
         return None
-    m = re.match(r"\s*([0-9.]+)\s*([pnumkMR]?)([0-9]*)", s.replace("µ", "u"))
+    s = s.replace("µ", "u")
+    m = re.match(r"\s*([0-9.]+)\s*([pnumkMR]?)([0-9]*)", s)
     if not m:
+        for tok in re.split(r"[_\s/]+", s)[1:]:
+            t = _VALUE_TOKEN.match(tok)
+            if t:
+                return parse_value(t.group(1) + t.group(2) + t.group(3) + ("R" if tok.endswith(("R", "Ω", "ohm")) else ""))
         return None
     v = float(m.group(1))
     unit = m.group(2)
@@ -603,7 +613,9 @@ def drop_budget(net, Ib, src, dst, b):
 # ==============================================================================================
 # G11 / G12
 
-def cap_models(ctx, rail_net):
+def cap_models(ctx, rail_net, unread=None):
+    """The decoupling capacitors between the rail and a reference net. A capacitor whose value cannot be read
+    is left out of the model and, when `unread` is a list, named there (the result says so)."""
     b, cfg = ctx.b, ctx.cfg["pdn"]
     caps = []
     for ref, pads in b.pads_by_ref.items():
@@ -614,6 +626,8 @@ def cap_models(ctx, rail_net):
             continue
         f = b.fps[ref]
         c = parse_value(f["value"])
+        if not c and unread is not None:
+            unread.append(f"{ref} ({f['value']!r})")
         if not c:
             continue
         pkg = package_of(f["fpid"])
@@ -663,6 +677,92 @@ def load_step(freqs, Z, step_a, rise_ns=1.0, n=1 << 15):
     return {"load_step_mv": round(float(np.max(np.abs(v[m]))) * 1000, 3), "step_a": step_a, "step_rise_ns": rise_ns}
 
 
+def switching_ripple(z21, fsw, vin, vout, l_h, nh=40, fmax=None, nt=1024):
+    """Peak-to-peak ripple at the loads from a buck regulator's inductor current (SD11).
+
+    The inductor current is a triangle of dI = (Vin - Vout) D / (L fsw) peak to peak, rising for the
+    duty D = Vout / Vin. It enters the rail at the source pad; `z21(f)` is the complex transfer
+    impedance from there to the loads. v(t) is synthesised from the triangle's harmonics, phases kept,
+    up to nh or fmax, and its peak-to-peak returned. For an ideal capacitor C alone this is
+    dI / (8 fsw C) for any duty; for a resistance R it is dI R."""
+    if not (0 < vout < vin) or fsw <= 0 or l_h <= 0:
+        return {"problem": f"needs 0 < vout < vin, fsw > 0 and L > 0 (vin {vin}, vout {vout}, fsw {fsw}, L {l_h})"}
+    d = vout / vin
+    di = (vin - vout) * d / (l_h * fsw)
+    t = np.arange(nt) / nt
+    i_t = np.where(t < d, t / d, (1 - t) / (1 - d)) * di
+    c = np.fft.rfft(i_t - i_t.mean()) / nt
+    v = np.zeros(nt)
+    used = 0
+    for n in range(1, min(nh, nt // 2 - 1) + 1):
+        if fmax and n * fsw > fmax:
+            break
+        v += 2 * np.real(c[n] * complex(z21(n * fsw)) * np.exp(2j * np.pi * n * t))
+        used = n
+    return {"ripple_mv_pp": round(float(v.max() - v.min()) * 1000, 3), "inductor_ripple_a_pp": round(di, 4),
+            "fsw_hz": fsw, "vin": vin, "vout": vout, "l_uh": round(l_h * 1e6, 4), "duty": round(d, 4), "harmonics": used}
+
+
+def rail_band(freqs, rail, fmax_t):
+    """#22: the rail's own band (vendor noise spec), else from the first frequency to target_fmax_hz."""
+    bh = rail.get("band_hz") or [freqs[0], fmax_t]
+    band = (freqs >= bh[0] * 0.999) & (freqs <= bh[1] * 1.001)
+    if not band.any():
+        band = freqs <= fmax_t
+    return band, bh
+
+
+def rail_package(ctx, rail):
+    """The rail's inductance beyond its load pins: as the config gives it (`l_nh` with a `source`), or from
+    the connector library (`connector = "<name>"`, openpcbsi/connectors.toml): the per-contact inductance over
+    the number of the connector's pads on the rail's net. A name that cannot be resolved gives a `problem`."""
+    pk = dict(rail.get("package") or {})
+    if pk.get("connector"):
+        from . import connectors
+        pk = connectors.resolve(ctx.b, rail, pk)
+    return pk
+
+
+def band_verdict(freqs, mag, zt, band, pk):
+    """The judged part of |Z(f)| (any engine's sweep): SD10 and the maximum against the target.
+
+    A sourced inductance beyond the load pins (a mated connector, a package) divides the band. Above
+    f_split = Zt / (2 pi L) that inductance alone exceeds the target, so no board can meet the target at the
+    load there: the board is judged against the target below f_split, and against w L above it (it must not
+    be the larger part of the path to the load). Without a source the band is not divided.
+    Returns (the mask judged against the target, the fields of the result)."""
+    freqs, mag = np.asarray(freqs, float), np.asarray(mag, float)
+    l_pk = float((pk or {}).get("l_nh", 0.0) or 0.0) * 1e-9
+    below, out = band, {}
+    if l_pk > 0 and pk.get("source"):
+        f_split = zt / (2 * math.pi * l_pk)
+        below = band & (freqs <= f_split)
+        above = band & (freqs > f_split)
+        out["split"] = {"l_nh": pk["l_nh"], "source": pk["source"], "f_split_hz": float(f_split)}
+        for k in ("connector", "contacts", "l_contact_nh"):
+            if k in pk:
+                out["split"][k] = pk[k]
+        if above.any():
+            wl = 2 * np.pi * freqs * l_pk
+            q = np.where(above, mag / wl, -1.0)
+            k = int(np.argmax(q))
+            out["split"].update({"max_ratio_beyond": round(float(q[k]), 3), "f_at_max_beyond_hz": float(freqs[k]),
+                                 "Z_at_max_beyond_ohm": round(float(mag[k]), 5), "wL_at_max_beyond_ohm": round(float(wl[k]), 5)})
+        if not below.any():                          # the split lies below the band: judge its first point only
+            below = band & (freqs <= freqs[band][0])
+    elif (pk or {}).get("problem"):
+        out["split"] = {"l_nh": None, "source": None, "f_split_hz": None, "problem": pk["problem"],
+                        "note": "the band is not divided"}
+    elif l_pk > 0:
+        out["split"] = {"l_nh": pk["l_nh"], "source": None, "f_split_hz": None,
+                        "note": "package l_nh has no source: the band is not divided"}
+    viol = (mag > zt) & below
+    out.update({"max_Z_ohm": round(float(mag[below].max()), 5), "f_at_max_hz": float(freqs[below][int(np.argmax(mag[below]))]),
+                "max_ratio": round(float((mag[below] / zt).max()), 3),
+                "violation_band_hz": [float(freqs[viol].min()), float(freqs[viol].max())] if viol.any() else None})
+    return below, out
+
+
 def pdn_impedance(ctx, rail_name, rail, log=print, optimise=True):
     """Z(f) at the load port of a rail, transfer impedance from the source, resonances, optimiser.
 
@@ -682,7 +782,10 @@ def pdn_impedance(ctx, rail_name, rail, log=print, optimise=True):
     remap = -np.ones(net.N, np.int64)
     remap[keep] = np.arange(len(keep))
     loads = [(n, p) for n, p in loads if comp[n] == main]
-    caps = cap_models(ctx, rail["net"])
+    unread = []
+    caps = cap_models(ctx, rail["net"], unread)
+    if unread:
+        out["caps_unread"] = unread
     for c in caps:
         n = net.pad_node.get((c["pad"]["ref"], c["pad"]["num"], c["pad"]["x"], c["pad"]["y"]))
         c["node"] = n if n is not None and comp[n] == main else None
@@ -699,15 +802,27 @@ def pdn_impedance(ctx, rail_name, rail, log=print, optimise=True):
     u = np.zeros(len(ports))
     for n, p in loads:
         u[pidx[n]] += 1.0 / len(loads)
-    Zp, modes = [], []
-    for f in freqs:
+    def port_matrix(f):
+        """The bare board reduced to the port nodes at one frequency (and the full solution)."""
         w = 2 * math.pi * f
         Y = net.matrix(f, [(src[0], 1.0 / (shunt_r + r_reg + 1j * w * l_reg))])[keep][:, keep].tocsc()
         lu = spla.splu(Y)
         rhs = np.zeros((len(keep), len(ports)), complex)
         rhs[P, np.arange(len(ports))] = 1.0
         X = lu.solve(rhs)
-        Zp.append(X[P, :])
+        return X[P, :], X
+
+    def with_caps(Zk, w, capset):
+        Yc = np.zeros(len(ports), complex)
+        for c in capset:
+            Yc[pidx[c["node"]]] += 1.0 / zcap(c, w)
+        # (Z^-1 + Yc)^-1 = Z (I + Yc Z)^-1
+        return Zk @ np.linalg.inv(np.eye(len(ports)) + Yc[:, None] * Zk)
+
+    Zp, modes = [], []
+    for f in freqs:
+        Zk, X = port_matrix(f)
+        Zp.append(Zk)
         modes.append(np.abs(X @ u))
     Zp = np.array(Zp)
 
@@ -715,13 +830,7 @@ def pdn_impedance(ctx, rail_name, rail, log=print, optimise=True):
         """|Z| at the load port and |Z21| (source -> load) with the given capacitors."""
         Zl, Z21 = np.zeros(len(freqs), complex), np.zeros(len(freqs), complex)
         for k, f in enumerate(freqs):
-            w = 2 * math.pi * f
-            Yc = np.zeros(len(ports), complex)
-            for c in capset:
-                Yc[pidx[c["node"]]] += 1.0 / zcap(c, w)
-            Zk = Zp[k]
-            # (Z^-1 + Yc)^-1 = Z (I + Yc Z)^-1
-            Zn = Zk @ np.linalg.inv(np.eye(len(ports)) + Yc[:, None] * Zk)
+            Zn = with_caps(Zp[k], 2 * math.pi * f, capset)
             Zl[k] = u @ Zn @ u
             Z21[k] = Zn[pidx[src[0]], :] @ u
         return Zl, Z21
@@ -737,18 +846,32 @@ def pdn_impedance(ctx, rail_name, rail, log=print, optimise=True):
                               "ESL": cfg["esl_nh"].get(pkg, 0.5) * 1e-9 + 0.25e-9, "node": n})
         return extra
 
-    # #22: the rail's own band (vendor noise spec), else from fmin to target_fmax_hz
-    bh = rail.get("band_hz") or [freqs[0], fmax_t]
-    band = (freqs >= bh[0] * 0.999) & (freqs <= bh[1] * 1.001)
-    if not band.any():
-        band = freqs <= fmax_t
+    band, bh = rail_band(freqs, rail, fmax_t)
     Z, Z21 = port_z(caps_on)
     mag = np.abs(Z)
-    viol = (mag > zt) & band
     out["band_hz"] = [float(bh[0]), float(bh[1])]
     out["band_source"] = "rail band_hz" if rail.get("band_hz") else "default (fmin to target_fmax_hz)"
+    pk = rail_package(ctx, rail)
+    l_pk = float(pk.get("l_nh", 0.0) or 0.0) * 1e-9
+    below, verdict = band_verdict(freqs, mag, zt, band, pk)
+    out.update(verdict)
+    # SD11: ripple of a switching regulator at the loads, from its inductor current and the transfer impedance
+    sw = rail.get("switching")
+    if sw:
+        l_sw = sw.get("l_uh")
+        if l_sw is None:
+            lv = parse_value(ctx.b.fps.get(rail.get("source", ""), {}).get("value", ""))
+            l_sw = lv * 1e6 if lv and lv < 1e-3 else None
+        if l_sw is None:
+            out["ripple"] = {"problem": "switching: no l_uh, and the source part's value is not an inductance"}
+        else:
+            si = pidx[src[0]]
+            out["ripple"] = switching_ripple(
+                lambda f: u @ with_caps(port_matrix(f)[0], 2 * math.pi * f, caps_on)[:, si],
+                float(sw["fsw_khz"]) * 1e3, float(sw["vin"]), float(sw.get("vout", rail["v"])), float(l_sw) * 1e-6,
+                fmax=cfg["fmax_hz"])
+            out["ripple"].update({"source": sw.get("source"), "limit_mv_pp": round(rail["v"] * rail.get("ripple_pct", 3.0) * 10, 3)})
     # package and die (#22): Z at the die = (Z_board + R_pkg + jw L_pkg) || 1/(jw C_die)
-    pk = rail.get("package")
     if pk:
         w = 2 * np.pi * freqs
         zpk = Z + pk.get("r_mohm", 0.0) * 1e-3 + 1j * w * pk.get("l_nh", 0.0) * 1e-9
@@ -762,9 +885,6 @@ def pdn_impedance(ctx, rail_name, rail, log=print, optimise=True):
         out["load_step_error"] = str(e)
     out.update({"target_ohm": round(zt, 5), "target_fmax_hz": fmax_t, "caps": len(caps_on), "shunt_ohm": shunt_r,
                 "freqs_hz": freqs.tolist(), "Z_ohm": mag.tolist(), "Z21_ohm": np.abs(Z21).tolist(),
-                "max_Z_ohm": round(float(mag[band].max()), 5), "f_at_max_hz": float(freqs[band][int(np.argmax(mag[band]))]),
-                "max_ratio": round(float((mag[band] / zt).max()), 3),
-                "violation_band_hz": [float(freqs[viol].min()), float(freqs[viol].max())] if viol.any() else None,
                 "cap_list": [{"ref": c["ref"], "value": c["value"], "ESL_nH": round(c["ESL"] * 1e9, 3)} for c in caps_on]})
     # G12: resonances = local maxima of |Z| at the load; location = node with the largest response
     res = []
@@ -776,7 +896,15 @@ def pdn_impedance(ctx, rail_name, rail, log=print, optimise=True):
                         "x": round(node[2], 2), "y": round(node[3], 2), "layer": ctx.b.layers[node[1]]})
     out["resonances"] = res
     if optimise:
-        out["optimiser"] = optimise_caps(caps_on, zt, lambda cs: np.abs(port_z(cs)[0])[band], with_added,
+        # the optimiser keeps both limits: the target below a split, w L of the path beyond the pins above it
+        # (|Z| is scaled so that |Z| / zt is the ratio to whichever limit applies), so it never proposes
+        # removing a capacitor that would make the board the larger part of the path above the split
+        lim = np.full(len(freqs), zt)
+        judged = below
+        if (out.get("split") or {}).get("f_split_hz"):
+            lim = np.where(freqs > out["split"]["f_split_hz"], 2 * np.pi * freqs * l_pk, zt)
+            judged = band
+        out["optimiser"] = optimise_caps(caps_on, zt, lambda cs: (np.abs(port_z(cs)[0]) * zt / lim)[judged], with_added,
                                          cfg["candidates"])
     return out
 
@@ -857,6 +985,15 @@ def validation_cases():
     zz = np.abs([zcap(cap, 2 * math.pi * f) for f in fr])
     out.append(_case("capacitor model self-resonance frequency", "pdn", float(fr[int(np.argmin(zz))]), fs, 0.1, "Hz",
                      "1 / (2 pi sqrt(LC)), exact"))
+    # SD11 switching ripple: a buck's triangular inductor current into an ideal capacitor gives dI / (8 f C) at any
+    # duty, into a resistance dI R (the harmonic sum is truncated at 40, which rounds the triangle's corners)
+    for vin, vout in ((12.0, 5.0), (5.0, 1.0)):
+        r = switching_ripple(lambda f: 1 / (2j * math.pi * f * 22e-6), 500e3, vin, vout, 3.3e-6)
+        out.append(_case(f"buck ripple into 22 uF, {vin:g} V to {vout:g} V", "pdn", r["ripple_mv_pp"],
+                         r["inductor_ripple_a_pp"] / (8 * 500e3 * 22e-6) * 1e3, 1.0, "mV", "dI / (8 f C), exact"))
+    r = switching_ripple(lambda f: 0.01, 500e3, 12.0, 5.0, 3.3e-6)
+    out.append(_case("buck ripple into 10 mOhm", "pdn", r["ripple_mv_pp"], r["inductor_ripple_a_pp"] * 10, 2.0, "mV",
+                     "dI R, exact"))
     # parallel-plate cavity: first resonance of a rectangular plane pair a x b (open edges): f10 = c / (2 a sqrt(er))
     out += cavity_case()
     return out

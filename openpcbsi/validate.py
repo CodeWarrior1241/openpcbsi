@@ -7,7 +7,7 @@ import time
 
 from . import xsec
 
-SOLVER_VERSIONS = {"xsec2d": "xsec-1", "pdn": "pdn-1", "dc": "dc-1", "thermal": "th-1", "si": "si-1", "em3d": "em3d-2",
+SOLVER_VERSIONS = {"xsec2d": "xsec-1", "pdn": "pdn-2", "dc": "dc-1", "thermal": "th-1", "si": "si-1", "em3d": "em3d-2",
                    "etch": "etch-2", "reflow": "rf-2"}
 
 

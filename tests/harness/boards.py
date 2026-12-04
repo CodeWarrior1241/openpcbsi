@@ -656,3 +656,88 @@ def thermal_board(out, name="thermal_relief"):
     b.footprint("J1", "PIN", 15, 10, [{"num": 1, "net": "GND", "dx": 0, "dy": 0, "sx": 1.8, "kind": "pth", "drill": 1.0, "shape": "circle"}],
                 fpid="Connector_Pin:Pin_1", ref_at="hide")
     return b.save()
+
+
+KICAD6_BOARD = """(kicad_pcb (version 20221018) (generator pcbnew)
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (36 "B.SilkS" user "B.Silkscreen")
+    (37 "F.SilkS" user "F.Silkscreen")
+    (38 "B.Mask" user)
+    (39 "F.Mask" user)
+    (34 "B.Paste" user)
+    (35 "F.Paste" user)
+    (44 "Edge.Cuts" user)
+    (49 "F.Fab" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "+1V8")
+  (net 2 "GND")
+{fps}
+  (gr_rect (start 0 0) (end 30 20) (layer "Edge.Cuts") (width 0.1))
+)
+"""
+KICAD6_FP = """  (footprint "Capacitor_SMD:C_0402_1005Metric" (layer "F.Cu") (at {x} 10)
+    (fp_text reference "{ref}" (at 0 -1.2) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+    (fp_text value "{value}" (at 0 1.2) (layer "F.Fab") (effects (font (size 1 1) (thickness 0.15))))
+    (pad "1" smd roundrect (at -0.48 0) (size 0.56 0.62) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net 1 "+1V8"))
+    (pad "2" smd roundrect (at 0.48 0) (size 0.56 0.62) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net 2 "GND"))
+  )"""
+
+
+def kicad6_board(out, name="kicad6"):
+    """A board in the KiCad 6 file format (version 20221018): references and values as `fp_text`, values in
+    Antmicro's library-name style (C_47u_0805 ...). Known answer: the parts' references and values."""
+    parts = [("C1", "C_47u_0805"), ("C2", "C_10u_25V_0603"), ("C3", "100n"), ("C4", "C_0603")]
+    p = _p(out, name)
+    with open(p, "w") as f:
+        f.write(KICAD6_BOARD.replace("{fps}", "\n".join(KICAD6_FP.format(x=5 + 6 * i, ref=r, value=v)
+                                                        for i, (r, v) in enumerate(parts))))
+    return p, parts
+
+
+def som_board(out, name="som"):
+    """A module carrier's 5 V input, shaped like a Kria carrier: buck U1 (TPS565208, pin functions with a pin-number
+    suffix as some symbols have: SW_2, VIN_3) -> switch node SW_5V -> inductor L1 (3.3 uH) -> +5V_SOM -> the
+    Samtec ADM6 socket J1 (six pads on +5V_SOM), with a voltage supervisor U3 (TPS3840) and C1 on the rail.
+    Known answer: one rail +5V_SOM from L1 (switch node not a rail, U3 not a regulator), its load J1 in the
+    connector library (1.4 nH per contact / 6 pads)."""
+    b = Board(_p(out, name), layers=4, size=(40, 30))
+    b.plane("In1.Cu", "GND")
+    b.plane("In2.Cu", "GND")
+    b.footprint("J2", "Conn_01x02", 3, 10, [
+        {"num": 1, "net": "+12V", "dx": 0, "dy": -1.27, "sx": 1.7, "kind": "pth", "drill": 1.0},
+        {"num": 2, "net": "GND", "dx": 0, "dy": 1.27, "sx": 1.7, "kind": "pth", "drill": 1.0}], fpid="Connector:Conn_01x02")
+    b.footprint("U1", "TPS565208DDCR", 9, 10, [
+        {"num": 1, "net": "GND", "dx": -0.95, "dy": 1.2, "sx": 0.6, "func": "GND_1", "pintype": "power_in"},
+        {"num": 2, "net": "SW_5V", "dx": 0, "dy": 1.2, "sx": 0.6, "func": "SW_2", "pintype": "power_out"},
+        {"num": 3, "net": "+12V", "dx": 0.95, "dy": 1.2, "sx": 0.6, "func": "VIN_3", "pintype": "power_in"},
+        {"num": 4, "net": "FB", "dx": 0.95, "dy": -1.2, "sx": 0.6, "func": "VFB_4", "pintype": "input"}],
+        courtyard=(-1.8, -1.8, 1.8, 1.8), fpid="Package_TO_SOT_SMD:SOT-23-6")
+    b.footprint("L1", "3.3uH", 15, 12, [
+        {"num": 1, "net": "SW_5V", "dx": -1.5, "dy": 0, "sx": 1.2, "sy": 2.0},
+        {"num": 2, "net": "+5V_SOM", "dx": 1.5, "dy": 0, "sx": 1.2, "sy": 2.0}], fpid="Inductor_SMD:L_1210_3225Metric")
+    b.footprint("C1", "10u", 20, 9, [
+        {"num": 1, "net": "+5V_SOM", "dx": -0.48, "dy": 0, "sx": 0.56, "sy": 0.62},
+        {"num": 2, "net": "GND", "dx": 0.48, "dy": 0, "sx": 0.56, "sy": 0.62}], fpid="Capacitor_SMD:C_0402_1005Metric")
+    b.footprint("U3", "TPS3840DL41DBVRQ1", 22, 18, [
+        {"num": 1, "net": "RST_L", "dx": -0.95, "dy": 1.2, "sx": 0.6, "func": "~{RESET}_1", "pintype": "output"},
+        {"num": 2, "net": "+5V_SOM", "dx": 0, "dy": 1.2, "sx": 0.6, "func": "VDD_2", "pintype": "power_in"},
+        {"num": 3, "net": "GND", "dx": 0.95, "dy": 1.2, "sx": 0.6, "func": "GND_3", "pintype": "power_in"}],
+        courtyard=(-1.8, -1.8, 1.8, 1.8), fpid="Package_TO_SOT_SMD:SOT-23-5")
+    pads = [{"num": i + 1, "net": "+5V_SOM", "dx": -1.6 + 0.635 * i, "dy": -0.6, "sx": 0.35, "sy": 0.8} for i in range(6)]
+    pads += [{"num": i + 7, "net": "GND", "dx": -1.6 + 0.635 * i, "dy": 0.6, "sx": 0.35, "sy": 0.8} for i in range(6)]
+    b.footprint("J1", "K26_SOM240_1", 30, 10, pads, courtyard=(-3, -2, 3, 2), fpid="kria-carrier:Samtec_ADM6-60-01.5-L-4-2-A")
+    b.track("F.Cu", [(3, 8.73), (9.95, 8.73), (9.95, 11.2)], 0.5, "+12V")
+    b.track("F.Cu", [(9, 11.2), (9, 12), (13.5, 12)], 0.5, "SW_5V")
+    b.track("F.Cu", [(16.5, 12), (19.52, 12), (19.52, 9)], 0.5, "+5V_SOM")
+    b.track("F.Cu", [(19.52, 12), (22, 12), (22, 19.2)], 0.3, "+5V_SOM")
+    b.track("F.Cu", [(19.52, 9.4), (28.4 + 0.635 * 5, 9.4)], 0.3, "+5V_SOM")   # along J1's six +5V_SOM pads
+    for (x, y) in ((8.05, 11.2), (20.48, 9), (22.95, 19.2), (3, 11.27)) + tuple((28.4 + 0.635 * i, 10.6) for i in range(6)):
+        b.via(x, y + 0.8, "GND")
+        b.track("F.Cu", [(x, y), (x, y + 0.8)], 0.25, "GND")
+    return b.save()

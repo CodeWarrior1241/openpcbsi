@@ -184,14 +184,23 @@ OUT_FUNC = re.compile(r"^(?:V?OUT\w*|VO\d*|SW\d*|LX\d*|PH|VSW)$", re.I)
 IN_FUNC = re.compile(r"^(?:V?IN\w*|PVIN\w*)$", re.I)
 SWITCH_FUNC = re.compile(r"^(?:SW\d*|LX\d*|PH|VSW)$", re.I)
 MON_RE = re.compile(r"^(INA\d|PAC19|LTC29\d\d|LTC41\d\d|MAX9\d{3}|MAX4\d{3}|ADM1\d{3}|ACS7|LM5056|ADS7|TMP\d)", re.I)
+# voltage supervisors and reset ICs: they sit on a rail but do not supply it (TPS3840 matched REG_RE's TPS)
+SUP_RE = re.compile(r"^(TPS3[0-9]\d\d|TPS37\d\d|MAX8\d\d|MAX70\d|MAX6[3-4]\d\d|APX8\d\d|STM8\d\d|MCP1[0-3]\d(?!\d)|ADM8\d\d|"
+                    r"TLV8\d\d|LM8[01]\d|NCP30\d|NCP80\d|BD4[89]|XC61|R3111|S-80)", re.I)
 CONN = ("J", "P", "CN", "CON", "USB", "X")
+
+
+def pinfunc(p):
+    """A pad's pin function without a pin-number suffix some symbols carry ("SW_2", "VIN_3" -> "SW", "VIN")."""
+    return re.sub(r"_\d+$", "", (p.get("pinfunc") or "").strip())
 
 
 def is_regulator(B, ref, gset):
     f = B.fps[ref]
-    if f.get("dnp") or _prefix(ref) not in ("U", "IC", "PS", "VR") or MON_RE.search(f.get("value", "")):
+    if f.get("dnp") or _prefix(ref) not in ("U", "IC", "PS", "VR") or MON_RE.search(f.get("value", "")) \
+            or SUP_RE.search(f.get("value", "")):
         return False
-    funcs = {(p.get("pinfunc") or "").upper() for p in B.pads_by_ref[ref]}
+    funcs = {pinfunc(p).upper() for p in B.pads_by_ref[ref]}
     by_func = any(OUT_FUNC.match(x) for x in funcs) and any(IN_FUNC.match(x) for x in funcs)
     return (by_func or bool(REG_RE.search(f.get("value", "")))) and bool(B.nets_of(ref) & gset)
 
@@ -200,7 +209,7 @@ def regulator_outputs(B, ref, power, gset, regs):
     """Nets a regulator drives: from pin functions when the footprint has them, else the power net
     of the part that no other regulator shares (inputs and bias supplies usually are shared) and
     that is not its highest-voltage net."""
-    outs = {p["net"] for p in B.pads_by_ref[ref] if p["net"] and OUT_FUNC.match(p.get("pinfunc") or "")}
+    outs = {p["net"] for p in B.pads_by_ref[ref] if p["net"] and OUT_FUNC.match(pinfunc(p))}
     if outs:
         return outs - gset
     cands = (B.nets_of(ref) & power) - gset
@@ -279,10 +288,10 @@ def rails(B, power, gnd):
     reg_out, switch = {}, set()
     for r in regs:
         for n in regulator_outputs(B, r, power, gset, regs):
-            is_sw = any(SWITCH_FUNC.match(p.get("pinfunc") or "") for p in B.pads_by_ref[r] if p["net"] == n)
+            is_sw = any(SWITCH_FUNC.match(pinfunc(p)) for p in B.pads_by_ref[r] if p["net"] == n)
             if n in power or is_sw:
                 reg_out.setdefault(n, r)
-                if n not in power:
+                if is_sw:                            # a switch node is never a rail, whatever its name says
                     switch.add(n)
     edges = _series_parts(B, power | switch, gset)
     adj = defaultdict(list)
@@ -328,6 +337,10 @@ def rails(B, power, gnd):
 
     out, left = {}, []
     for net in sorted(power):
+        if net in switch:
+            left.append({"net": net, "source": reg_out.get(net), "source_kind": "regulator", "loads": [],
+                         "skip": "switch node of a regulator"})
+            continue
         if net in parent:
             src, kind = parent[net]
         elif net in reg_out:
@@ -361,6 +374,26 @@ def rails(B, power, gnd):
             out[key].update(current_a=round(cur, 6), current_assumed=False, current_source=", ".join(srcs))
         if voltage_from_name(net) is None:
             out[key]["v_from"] = "supply side of " + src
+        # drafts for the PDN inputs a person must source (init writes them as comments): connector loads
+        # (the inductance beyond their pins, SD10) and a buck's inductor as the source (switching ripple, SD11)
+        draft = {}
+        conn = [r for r in loads if _prefix(r) in CONN or _prefix(r).split("_")[0] in CONN]
+        if conn:
+            draft["connector_loads"] = conn
+            from . import connectors
+            for r in conn:
+                hit = connectors.match(B.fps.get(r, {}))
+                if hit:
+                    e = hit[1]
+                    draft.setdefault("library", {})[r] = {"name": hit[0], "title": e["title"], "l_contact_nh": e["l_contact_nh"],
+                                                          "source_short": e["source_short"]}
+        if kind == "inductor":
+            other = next((x for r, k, a, b in edges if r == src for x in (a, b) if x != net), None)
+            reg = reg_out.get(other)
+            draft["switching"] = {"inductor": src, "value": B.fps.get(src, {}).get("value", ""), "regulator": reg,
+                                  "regulator_value": B.fps.get(reg, {}).get("value", "") if reg else ""}
+        if draft:
+            out[key]["draft"] = draft
     return out, left
 
 
@@ -446,7 +479,8 @@ def detect(snap, suffixes=None):
                      key=lambda r: -len(B.pads_by_ref[r]))
     cfg["rules"]["decap"] = {"load_refs": bgas or big_ics[:3]}
     rl, no_v = rails(B, power, gnd)
-    cfg["rails"] = {k: {kk: vv for kk, vv in v.items() if kk != "source_kind"} for k, v in rl.items()}
+    cfg["rails"] = {k: {kk: vv for kk, vv in v.items() if kk not in ("source_kind", "draft")} for k, v in rl.items()}
+    notes["rail_drafts"] = {k: v["draft"] for k, v in rl.items() if v.get("draft")}
     regs = sorted(r for r in B.fps if is_regulator(B, r, set(gnd)))
     if regs:
         cfg["rules"]["thermal_vias"] = {"parts": regs}
@@ -534,8 +568,25 @@ def to_toml(cfg, notes, board_path):
                 L.append(f"{kk} = {_tv(r[kk])}")
         if r.get("v_from"):
             L.append(f"# v taken from the {r['v_from']}")
-        L.append("# ripple_pct = 3.0   # PDN target: V * ripple_pct / step_a")
+        L.append("# ripple_pct = 3.0   # PDN target: V * ripple_pct / step_a; from the load's data sheet (its noise limit)")
         L.append("# step_a = 0.5")
+        L.append('# assumed = ["step_a"]   # inputs above that are assumptions: a PDN verdict on them is at most a warning')
+        dr = notes.get("rail_drafts", {}).get(k, {})
+        active = False                               # one `package` per rail: the first connector found in the library
+        for c in dr.get("connector_loads", []):
+            lib = (dr.get("library") or {}).get(c)
+            if lib:
+                L.append(("" if not active else "# ") + f'package = {{ connector = "{lib["name"]}", ref = "{c}" }}   # {c} is '
+                         f'{lib["title"]} (openpcbsi/connectors.toml: {lib["l_contact_nh"]:g} nH per contact, {lib["source_short"]})')
+                active = True
+            else:
+                L.append(f'# package = {{ l_nh = 0.0, source = "" }}   # {c} is a connector: the inductance of its mated power and '
+                         "ground contacts, with where it comes from (above Zt / 2 pi L the board is judged against w L)")
+        sw = dr.get("switching")
+        if sw:
+            who = f"{sw['regulator']} ({sw['regulator_value']})" if sw.get("regulator") else "a buck regulator"
+            L.append(f'# switching = {{ fsw_khz = 0, vin = 0.0, source = "" }}   # {sw["inductor"]} ({sw["value"]}) is the '
+                     f"inductor of {who}: fsw and vin from its data sheet (ripple at the loads)")
         L.append("")
     L += ["[engines]", 'dc = "openpcbsi"     # "kipi" needs [kipi] and [kipi.input] (see docs/config-reference.toml)',
           'pdn = "openpcbsi"', "cross_check = false", "",

@@ -103,8 +103,20 @@ current_a = 3.0                 # say where the estimate comes from
 source = "R14"                  # the pad on this net is the source (a shunt, the regulator's output)
 sense = "CORE_SNS"              # remote sense net, when the regulator senses at the load
 loads = ["U1"]
-ripple_pct = 3.0                # PDN target: ripple_pct of v at step_a
+ripple_pct = 3.0                # PDN target: ripple_pct of v at step_a; also the switching ripple limit (p-p)
 step_a = 1.5
+assumed = ["step_a"]            # inputs that are assumptions: a verdict resting on them is at most a warning
+# band_hz = [1e5, 8e7]          # the vendor's band for the noise limit (default: fmin to target_fmax_hz)
+# inductance beyond the load pins (a mated connector, a package), with where it comes from. Above
+# Zt / (2 pi l_nh) the board is judged against w L of it instead of the target; without a source the band is
+# not divided. c_die_nf (capacitance behind it) is reported, not judged.
+# package = { l_nh = 0.25, source = "connector maker's characterisation report, page and figure" }
+# or a connector from openpcbsi/connectors.toml: its inductance per contact over the number of the connector's
+# pads on this rail's net (ref: which load is the connector; `init` writes this line when a load matches)
+# package = { connector = "samtec_adm6_adf6_5mm", ref = "J1" }
+# a buck regulator feeding the rail: ripple at the loads from its inductor current (l_uh read from the
+# source part when that part is the inductor)
+# switching = { fsw_khz = 500, vin = 12.0, l_uh = 3.3, source = "regulator data sheet, FSW in table 7.5" }
 
 # ---- engines: openpcbsi's own solvers, or KiPI (deps/, pinned in deps/kipi.lock) -------------------
 [engines]

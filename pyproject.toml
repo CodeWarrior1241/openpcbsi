@@ -19,4 +19,4 @@ openpcbsi = "openpcbsi.__main__:main"
 packages = ["openpcbsi", "openpcbsi.parse"]
 
 [tool.setuptools.package-data]
-openpcbsi = ["fabs/*.toml"]
+openpcbsi = ["fabs/*.toml", "connectors.toml"]
