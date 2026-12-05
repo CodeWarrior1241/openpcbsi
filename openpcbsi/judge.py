@@ -37,19 +37,24 @@ def impedance(rows, cfg):
             r.setdefault("checks", []).append({"class": t["class"], "target": t["target"], "tol": t["tol"],
                                                 "within": abs(dz) <= t["tol"]})
             lo, hi = r.get("Zdiff_min" if r["kind"] == "pair" else "Z0_min"), r.get("Zdiff_max" if r["kind"] == "pair" else "Z0_max")
+            # T8: the class's own nets, length and place in this geometry (planner targets), not the row's
+            L = t.get("length_mm", r["length_mm"])
+            nn = t.get("nets") or []
+            who = (f"{len(nn)} net{'s' if len(nn) != 1 else ''} of class {t['class']}, longest {t.get('net_example', '')}"
+                   if nn else f"class {t['class']}")
             if abs(dz) > t["tol"]:
                 sev = "error"
                 msg = (f"{'Zdiff' if r['kind'] == 'pair' else 'Z0'} {z:.1f} ohm against {t['target']:g} +/- {t['tol']:g} ohm "
-                       f"(class {t['class']}): w={r['w']}" + (f" gap={r['gap']}" if r.get("gap") else "") + f", {r['length_mm']} mm")
+                       f"({who}): w={r['w']}" + (f" gap={r['gap']}" if r.get("gap") else "") + f", {L} mm")
             elif lo is not None and (lo < t["target"] - t["tol"] or hi > t["target"] + t["tol"]):
                 sev = "warning"
                 msg = (f"nominal {z:.1f} ohm is inside {t['target']:g} +/- {t['tol']:g} ohm but the tolerance corners reach "
-                       f"{lo:.1f}-{hi:.1f} ohm (class {t['class']})")
+                       f"{lo:.1f}-{hi:.1f} ohm ({who}; {L} mm)")
             else:
                 continue
-            out.append(finding("impedance", sev, msg, net=r.get("net_example", ""), layer=r["layer"], x=r.get("x"), y=r.get("y"),
-                               value=round(z, 2), limit=t["tol"], unit="ohm", target=t["target"], cls=t["class"],
-                               area=r.get("area", "")))
+            out.append(finding("impedance", sev, msg, net=t.get("net_example", r.get("net_example", "")), layer=r["layer"],
+                               x=t.get("x", r.get("x")), y=t.get("y", r.get("y")), value=round(z, 2), limit=t["tol"], unit="ohm",
+                               target=t["target"], cls=t["class"], area=t.get("area", r.get("area", ""))))
     return out
 
 

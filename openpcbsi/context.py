@@ -57,10 +57,79 @@ class Context:
         out = []
         for n in self.b.stack.neighbours(lname):
             nli = self.b.L[n]
-            # a neighbour counts as a reference layer if it carries reference copper at all
-            if self.refmask(nli).mean() > 0.02:
+            # T7: a neighbour is a reference layer if reference-net zone fills (planes, pours; with
+            # power_as_reference also supply zones) cover at least 2 % of the board there. Pads, vias and
+            # tracks do not count: on a supply layer the pads of ground stitching vias once passed 2 % after
+            # about 130 vias were added, and the layer flipped to a reference between two runs
+            if self.plane_fraction(nli) > 0.02:
                 out.append(nli)
         return out or [self.b.L[n] for n in self.b.stack.neighbours(lname)]
+
+    def plane_net_at(self, li, x, y):
+        """T4: the net of the zone fill whose outer boundary encloses (x, y) on layer li (holes ignored: a via
+        inside a supply plane sits in a clearance hole of that plane's fill, but within its outline); the
+        smallest such fill when several do (an island inside a larger pour). None outside every fill."""
+        cache = self.__dict__.setdefault("_plane_outer", {})
+        if li not in cache:
+            lname = self.b.layers[li]
+            outer = []
+            for z in self.b.zones:
+                if z["layer"] == lname and z.get("polys"):
+                    for poly in z["polys"]:
+                        if poly and len(poly[0]) >= 3:
+                            r = np.asarray(poly[0], float)
+                            area = 0.5 * abs(np.dot(r[:, 0], np.roll(r[:, 1], 1)) - np.dot(r[:, 1], np.roll(r[:, 0], 1)))
+                            outer.append((r.min(axis=0), r.max(axis=0), area, r, z["net"]))
+            cache[li] = outer
+        best = None
+        for lo, hi, area, r, net in cache[li]:
+            if not (lo[0] <= x <= hi[0] and lo[1] <= y <= hi[1]):
+                continue
+            inside = False
+            for (xa, ya), (xb, yb) in zip(r, np.roll(r, -1, axis=0)):
+                if (ya > y) != (yb > y) and x < xa + (y - ya) * (xb - xa) / (yb - ya):
+                    inside = not inside
+            if inside and (best is None or area < best[0]):
+                best = (area, net)
+        return best[1] if best else None
+
+    def layer_zone_nets(self, li):
+        """The nets of the zone fills on layer li."""
+        lname = self.b.layers[li]
+        return {z["net"] for z in self.b.zones if z["layer"] == lname and z.get("polys") and z["net"]}
+
+    def nearest_zone_net(self, li, x, y):
+        """The net of the zone fill on layer li nearest to (x, y) (by its fill's vertices)."""
+        lname = self.b.layers[li]
+        best = (math.inf, None)
+        for z in self.b.zones:
+            if z["layer"] == lname and z.get("polys") and z["net"]:
+                for poly in z["polys"]:
+                    r = np.asarray(poly[0], float) if poly and poly[0] else None
+                    if r is not None and len(r):
+                        d = float(np.min(np.hypot(r[:, 0] - x, r[:, 1] - y)))
+                        if d < best[0]:
+                            best = (d, z["net"])
+        return best[1]
+
+    def plane_fraction(self, li):
+        """Share of the board outline that reference-net zone fills cover on layer li (fills only)."""
+        cache = self.__dict__.setdefault("_plane_fraction", {})
+        if li not in cache:
+            lname = self.b.layers[li]
+            nets = {self.b.net_names[i] for i in self.ref_ids.tolist()}
+            if self.cfg["board"]["power_as_reference"]:
+                nets |= self.zone_nets
+            m = np.zeros(self.g.shape, dtype=bool)
+            for z in self.b.zones:
+                if z["layer"] == lname and z["net"] in nets and z.get("polys"):
+                    geom.raster_rings(self.g, [ring for poly in z["polys"] for ring in poly], m)
+            inside = np.zeros(self.g.shape, dtype=bool)
+            rings = self.b.outline_rings()
+            if rings:
+                geom.raster_rings(self.g, rings, inside)
+            cache[li] = float((m & inside).sum() / inside.sum()) if inside.any() else float(m.mean())
+        return cache[li]
 
     # ------------------------------------------------------------------------------------------
     def areas(self):

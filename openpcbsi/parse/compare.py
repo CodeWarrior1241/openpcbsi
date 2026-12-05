@@ -4,7 +4,7 @@
     differences(a, b, fields=None) -> {"counts": {...}, "problems": [str], "compared": {...}}
 
 `fields` limits the comparison to what the second reader can read (KiCadFiles reads a subset).
-Tolerances: positions 1 um, sizes 2 um, polygon areas 1 % (KiCad's own polygons approximate arcs to
+Tolerances: positions 1 um, sizes 2 um (custom pads 10 um, see CUSTOM_SIZE_TOL), polygon areas 1 % (KiCad's own polygons approximate arcs to
 2 um), zone fill area 0.5 % per net and layer.
 """
 import math
@@ -15,6 +15,12 @@ TEARDROP_REL = 0.25
 # KiCad's mask openings (pcbnew's TransformShapeToPolygon with ERROR_OUTSIDE) are grown by its 2 um arc
 # tolerance on custom shapes: an opening may differ by that much per side between the two readings
 MASK_GROW = 0.002
+# KiCad's copper polygons (ERROR_INSIDE, 2 um) of a custom pad with a stroked primitive (a ring drawn as a stroked
+# circle, a stroked arc) are approximated twice, the centre line and then the stroke: up to 2 x 2 um inside per
+# side, 8 um across, where the file reader is within 1 um (a board's mounting-hole rings: 7.3919 mm
+# from pcbnew against 7.3999 mm, the drawn 7.4 mm)
+KICAD_ARC = 0.002
+CUSTOM_SIZE_TOL = SIZE + 4 * KICAD_ARC
 
 
 def _perim(polys):
@@ -178,7 +184,7 @@ def differences(a, b, fields=None, limit=12):
                 compared["pads"] += 1
                 if x["kind"] != y["kind"] or x["net"] != y["net"]:
                     add(f"pad {k}: {x['kind']} {x['net']} against {y['kind']} {y['net']}")
-                stol = SIZE + (2 * MASK_GROW if x.get("shape") == "custom" else 0.0)
+                stol = CUSTOM_SIZE_TOL if x.get("shape") == "custom" else SIZE
                 if abs(x["sx"] - y["sx"]) > stol or abs(x["sy"] - y["sy"]) > stol:
                     add(f"pad {k} ({x.get('shape')}): size {x['sx']:.4f} x {x['sy']:.4f} against {y['sx']:.4f} x {y['sy']:.4f}")
                 if abs(x.get("drill", 0) - y.get("drill", 0)) > SIZE or abs((x.get("drill_y") or 0) - (y.get("drill_y") or 0)) > SIZE:

@@ -98,7 +98,10 @@ warnings (one of them needs a longer time cap).
 
 ## Requirements
 
-- `kicad-cli` of KiCad 10 on the `PATH` (it refills zones on a copy, runs DRC and plots files).
+- `kicad-cli` of KiCad 10 (it refills zones on a copy, runs KiCad's DRC and plots files). For a board
+  saved by a newer KiCad (KiCad 10.99, as Backplane's KiCad writes it), a `kicad-cli` of that KiCad:
+  openpcbsi takes `OPENPCBSI_KICAD_CLI`, then `BACKPLANE_KICAD_CLI`, then the one on the `PATH`, the
+  first that opens the board's file version.
 - Python 3.11 or newer with numpy, scipy and matplotlib.
 - The file parsers: `deps/setup_parsers.sh` checks out kicad-monkey 2026.12.4.post1 and KiCadFiles 1.0.5 at
   their pinned commits (`deps/parsers.lock`) and installs kicad-monkey's dependencies into `deps/`.
@@ -119,9 +122,11 @@ Caches and results go to `cache/` and `runs/` beside a checkout, or under `./ope
 installed copy; `OPENPCBSI_CACHE`, `OPENPCBSI_RUNS` and `OPENPCBSI_DEPS` set them. The board is only
 read, never modified.
 
-openpcbsi reads KiCad 10.0 board files. A board saved by a newer KiCad is converted when the
-`kicad-cli` on the `PATH` can downgrade it; otherwise openpcbsi stops with a message naming the file
-version, and the board has to be saved as KiCad 10.0 first.
+openpcbsi reads KiCad 10.0 and KiCad 10.99 board files as they are (the file reader, on kicad-monkey;
+footprints placed by `(transform ...)` included). Zone refill, KiCad's DRC and plots run with a
+`kicad-cli` that opens the file, so a board saved by Backplane's KiCad is checked by that KiCad, with its
+project's rules. Without one, openpcbsi stops with a message saying which variable to set. The
+deprecated `pcbnew` reader still reads KiCad 10.0 files only (a newer file is downgraded for it).
 
 ## Quick start
 
@@ -459,8 +464,8 @@ kicad-monkey: zones are refilled first by `kicad-cli` on a copy, and every polyg
 shape, mask openings, paste apertures, the outline) is computed by openpcbsi. The reading is checked
 against KiCad's own (its `pcbnew` module and its IPC-2581 export) on a corpus of real boards, and the
 manufacturing review and sign-off read every board a second time with an independent parser,
-KiCadFiles ([docs/dfm.md](docs/dfm.md#reading-the-board)). Boards saved by a newer KiCad are first
-converted with `kicad-cli pcb downgrade`. Copper is rasterised per layer at
+KiCadFiles ([docs/dfm.md](docs/dfm.md#reading-the-board)). Boards saved by KiCad 10.99 are read as they
+are (checked against KiCad's own reading of a 10.0 copy). Copper is rasterised per layer at
 25 µm, and plane questions (reference copper, splits, antipads, edges) are answered on the rasters;
 traces stay vector geometry.
 

@@ -334,7 +334,8 @@ def refilled_copy(board_path, workdir):
             shutil.copy(src, os.path.join(workdir, stem + ext))
     cp = os.path.join(workdir, stem + ".kicad_pcb")
     try:
-        r = subprocess.run(["kicad-cli", "pcb", "drc", "--refill-zones", "--save-board", "--format", "json",
+        from ..snapshot import kicad_cli
+        r = subprocess.run([kicad_cli(cp), "pcb", "drc", "--refill-zones", "--save-board", "--format", "json",
                             "-o", os.path.join(workdir, "refill_drc.json"), cp], capture_output=True, text=True, timeout=1800)
         return cp, r.returncode in (0, 5)              # 5: DRC found violations; the board is saved either way
     except (OSError, subprocess.TimeoutExpired):

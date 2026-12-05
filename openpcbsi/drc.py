@@ -87,6 +87,48 @@ def _own_pad_voids(ctx, net, li, pad_nets):
     return out
 
 
+def _own_via_holes(ctx, net, rli):
+    """T1: the clearance holes that the net's own vias and plated pins cut in reference layer `rli`, as
+    [(x, y, r)]. A track that ends on (or runs through) its own via crosses that hole by construction: it is
+    the via transition, judged by the via checks, not a gap in the plane. Each hole's radius is measured on
+    the layer's fill (the first reference copper along 16 directions from the via's centre; the smallest,
+    plus one raster cell), so a hole that merges with a neighbour's is excused only up to its own circle and
+    the merged part still counts. A via with plane copper right at its centre (it does not pass the layer)
+    or with none within its size + 1 mm (no plane there) has no hole here."""
+    key = (net, rli)
+    cache = ctx.__dict__.setdefault("_own_via_holes", {})
+    if key in cache:
+        return cache[key]
+    b, g = ctx.b, ctx.g
+    rm = ctx.refmask(rli).view(np.uint8)
+    pts = [(float(b.vias["x"][k]), float(b.vias["y"][k]), float(b.vias["d"][k])) for k in b.vias_of(net)
+           if b.vias["top"][k] <= rli <= b.vias["bot"][k]]
+    pts += [(float(p["x"]), float(p["y"]), max(float(p["sx"]), float(p["sy"]))) for p in b.pads_of(net)
+            if p["kind"] == "pth"]                     # a plated hole passes every layer
+    ang = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+    out = []
+    for x, y, d in pts:
+        rr = np.arange(0.0, d / 2 + 1.0, g.res / 2)
+        px = x + np.cos(ang)[:, None] * rr[None, :]
+        py = y + np.sin(ang)[:, None] * rr[None, :]
+        cov = g.sample(rm, px, py).astype(bool)
+        if cov[:, 0].any():
+            continue                                   # copper at the centre: the via does not cut this layer
+        first = [rr[np.argmax(c)] for c in cov if c.any()]
+        if len(first) < len(ang) // 2:
+            continue                                   # no plane round most of the via: not a hole in a plane
+        out.append((x, y, float(min(first)) + g.res))
+    cache[key] = out
+    return out
+
+
+def _in_circles(px, py, circles):
+    hit = np.zeros(np.shape(px), bool)
+    for x, y, r in circles:
+        hit |= (px - x) ** 2 + (py - y) ** 2 <= r * r
+    return hit
+
+
 def _in_grown(px, py, rings):
     """Points (any shape) inside a ring grown by its distance, for [(ring, d)] (pads: small rings)."""
     hit = np.zeros(np.shape(px), bool)
@@ -119,7 +161,8 @@ def rule_ref_plane(ctx):
     split_metrics, split_finds = {}, []
     pad_nets = set(ctx.nets("pad_plane"))
     for net in ctx.nets("ref_plane"):
-        m = {"uncovered_mm": 0.0, "uncovered_in_areas_mm": 0.0, "length_mm": 0.0, "excused_own_pad_void_mm": 0.0}
+        m = {"uncovered_mm": 0.0, "uncovered_in_areas_mm": 0.0, "length_mm": 0.0, "excused_own_pad_void_mm": 0.0,
+             "excused_own_via_hole_mm": 0.0, "centre_uncovered_mm": 0.0}
         sm = {"gap_crossings": 0, "split_crossings": 0, "gap_crossings_in_areas": 0, "split_crossings_in_areas": 0}
         for li in sorted(set(b.tracks["layer"][b.tracks_of(net)].tolist())):
             refs = ctx.ref_layers(li)
@@ -149,6 +192,13 @@ def rule_ref_plane(ctx):
                     if own_voids:
                         excused = ~cov & _in_grown(px, py, own_voids)
                         m["excused_own_pad_void_mm"] += float(dl[excused.any(axis=1)].sum())
+                    # T1: the clearance holes of the net's own vias and plated pins in this layer (the via
+                    # transition, judged by return_via and vias), excused like the own pad voids above
+                    holes = _own_via_holes(ctx, net, rli)
+                    if holes:
+                        ev = ~cov & ~excused & _in_circles(px, py, holes)
+                        m["excused_own_via_hole_mm"] += float(dl[ev.any(axis=1)].sum())
+                        excused |= ev
                     centre_real = cov[:, nacross // 2]
                     cov = cov | excused
                     full = cov.all(axis=1)
@@ -160,18 +210,23 @@ def rule_ref_plane(ctx):
                     in_len = float((dl[bad & (area != 0)]).sum())
                     m["uncovered_mm"] += out_len
                     m["uncovered_in_areas_mm"] += in_len
-                    for a0, a1 in runs(bad):
-                        L = float(dl[a0:a1].sum())
-                        if L < 2 * step:
-                            continue
-                        kind = "margin" if centre[a0:a1].all() else (
-                            "split" if (under[a0:a1][~centre[a0:a1]] != 0).any() else "void")
-                        ar = ctx.area_name(np.bincount(area[a0:a1]).argmax())
-                        sev = "info" if ar else ("warning" if kind == "margin" else "error")
-                        finds.append(finding("ref_plane", sev,
-                                             f"{L:.2f} mm without solid reference on {b.layers[rli]} ({kind})",
-                                             net, b.layers[li], x[a0], y[a0], x[a1 - 1], y[a1 - 1], L,
-                                             p["limit_mm"], "mm", ar, ref_layer=b.layers[rli], kind=kind))
+                    m["centre_uncovered_mm"] += float(dl[~centre].sum())
+                    # T2: the stretch with the centre line off the plane (void or split) and the stretch where
+                    # only the side margin is (centre over copper) are reported apart, each with its own length
+                    # and kind; a run of the one beside a run of the other is two findings, not one summed
+                    for sel, is_margin in ((~centre, False), (centre & ~full, True)):
+                        for a0, a1 in runs(sel):
+                            L = float(dl[a0:a1].sum())
+                            if L < 2 * step:
+                                continue
+                            kind = "margin" if is_margin else ("split" if (under[a0:a1] != 0).any() else "void")
+                            ar = ctx.area_name(np.bincount(area[a0:a1]).argmax())
+                            sev = "info" if ar else ("warning" if kind == "margin" else "error")
+                            what = "only the side margin" if is_margin else "the centre line"
+                            finds.append(finding("ref_plane", sev,
+                                                 f"{L:.2f} mm without solid reference on {b.layers[rli]} ({kind}: "
+                                                 f"{what})", net, b.layers[li], x[a0], y[a0], x[a1 - 1], y[a1 - 1], L,
+                                                 p["limit_mm"], "mm", ar, ref_layer=b.layers[rli], kind=kind))
                     # PC2: crossings of the centreline: ref -> (void|other) -> ref. Over the void pad_plane asks
                     # for under the net's own pad (state 3) the track is not on its plane: a run that ends
                     # there ends off the plane; a run of nothing else is no crossing
@@ -267,9 +322,28 @@ def rule_return_via(ctx):
             for li in layers:
                 need |= set(ctx.ref_layers(li))
             x, y = b.vias["x"][k], b.vias["y"][k]
-            # which needed reference layers are actually power copper at this via?
+            # which needed reference layers are actually power copper at this via? T4: from the zone the via
+            # sits in on that layer (the fill whose outline encloses it); only where no fill encloses it,
+            # from the copper 0.5 mm round the via. (The copper alone failed where the clearance holes of
+            # neighbouring vias voided that ring: the supply layer then stayed in need_gnd, and the rule asked
+            # for a ground via joining a supply plane, which cannot exist.)
             power_ref = {}
+            ref_names = {b.net_names[i] for i in ctx.ref_ids.tolist()}
             for rli in need:
+                pn = ctx.plane_net_at(rli, x, y)
+                if pn is not None:
+                    if pn not in ref_names:
+                        power_ref[rli] = pn
+                    continue
+                # no fill encloses the via: the layer's zones decide. A layer whose zones are all supply
+                # nets is a supply layer (a ground via cannot join it); one with a reference-net zone is a
+                # ground layer with a gap here, which still needs its ground via
+                zn = ctx.layer_zone_nets(rli)
+                if zn and not (zn & ref_names):
+                    power_ref[rli] = ctx.nearest_zone_net(rli, x, y)
+                    continue
+                if zn:
+                    continue
                 r = b.raster(rli)
                 # look 0.5 mm around (the via's own antipad is a void)
                 ang = np.linspace(0, 2 * np.pi, 12, endpoint=False)

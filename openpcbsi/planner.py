@@ -77,12 +77,22 @@ def pair_geometries(ctx, where=None):
                     key = (int(T["layer"][i]), round(float(T["w"][i]), 4), round(gap, 3))
                     out[key] += ov
                     if where is not None:
-                        w_ = where.setdefault(key, {"nets": set(), "best": 0.0})
+                        w_ = where.setdefault(key, {"nets": set(), "best": 0.0, "per_net": {}})
                         w_["nets"] |= {pn, nn}
+                        sm = (max(0.0, min(s1, s2)) + min(La, max(s1, s2))) / 2
+                        xy = (float(T["x1"][i] + ux * sm), float(T["y1"][i] + uy * sm))
+                        for n_ in (pn, nn):        # T8: each net's own length and longest stretch in this geometry
+                            q = w_["per_net"].setdefault(n_, {"len": 0.0, "best": 0.0})
+                            q["len"] += ov
+                            if ov > q["best"]:
+                                q.update(best=ov, x=xy[0], y=xy[1])
                         if ov > w_["best"]:
-                            sm = (max(0.0, min(s1, s2)) + min(La, max(s1, s2))) / 2
-                            w_.update(best=ov, x=float(T["x1"][i] + ux * sm), y=float(T["y1"][i] + uy * sm))
+                            w_.update(best=ov, x=xy[0], y=xy[1])
     return out
+
+
+# T8: a net is judged in a geometry only where it has at least this much of its own length (pair: its overlap)
+MIN_NET_MM = 1.0
 
 
 def run(ctx, cache_dir, log=print):
@@ -102,10 +112,15 @@ def run(ctx, cache_dir, log=print):
         se[key] += float(T["len"][k])
         if net in ctx.partner:            # pair tracks are judged as pairs, not as single lines
             continue
-        w_ = where.setdefault(("se",) + key, {"nets": set(), "best": 0.0})
+        w_ = where.setdefault(("se",) + key, {"nets": set(), "best": 0.0, "per_net": {}})
         w_["nets"].add(net)
-        if float(T["len"][k]) > w_["best"]:
-            w_.update(best=float(T["len"][k]), x=float((T["x1"][k] + T["x2"][k]) / 2), y=float((T["y1"][k] + T["y2"][k]) / 2))
+        Lk, xy = float(T["len"][k]), (float((T["x1"][k] + T["x2"][k]) / 2), float((T["y1"][k] + T["y2"][k]) / 2))
+        q = w_["per_net"].setdefault(net, {"len": 0.0, "best": 0.0})
+        q["len"] += Lk
+        if Lk > q["best"]:
+            q.update(best=Lk, x=xy[0], y=xy[1])
+        if Lk > w_["best"]:
+            w_.update(best=Lk, x=xy[0], y=xy[1])
     pwhere = {}
     pg = pair_geometries(ctx, pwhere)
     # merge pair geometries closer than 2 um in gap
@@ -113,11 +128,16 @@ def run(ctx, cache_dir, log=print):
     for (li, w, g), L in pg.items():
         k2 = (li, w, round(g / 0.002) * 0.002)
         pairs[k2] += L
-        src, dst = pwhere.get((li, w, g)), where.setdefault(("pair",) + k2, {"nets": set(), "best": 0.0})
+        src, dst = pwhere.get((li, w, g)), where.setdefault(("pair",) + k2, {"nets": set(), "best": 0.0, "per_net": {}})
         if src:
             dst["nets"] |= src["nets"]
             if src["best"] > dst["best"]:
                 dst.update(best=src["best"], x=src["x"], y=src["y"])
+            for n_, q in src.get("per_net", {}).items():
+                d_ = dst["per_net"].setdefault(n_, {"len": 0.0, "best": 0.0})
+                d_["len"] += q["len"]
+                if q["best"] > d_["best"]:
+                    d_.update(best=q["best"], x=q["x"], y=q["y"])
     jobs = [("se", li, w, None, L) for (li, w), L in se.items() if L >= 1.0] + \
            [("pair", li, w, g, L) for (li, w, g), L in pairs.items() if L >= 1.0]
     jobs.sort(key=lambda j: (j[1], j[0], j[2], j[3] or 0))
@@ -152,12 +172,23 @@ def run(ctx, cache_dir, log=print):
         if "x" in wh:
             row["x"], row["y"] = round(wh["x"], 3), round(wh["y"], 3)
             row["area"] = ctx.area_name(ctx.area_at([wh["x"]], [wh["y"]])[0])
+        # T8: judged per class, on the nets of that class that have at least MIN_NET_MM of their own in this
+        # geometry; the finding names the class's own longest net there and its place. (Summed over every net
+        # and judged for every class, short skew bumps of one pair and a via launch of another made a 1.2 mm
+        # row, and the finding named a net of another class.)
+        per = wh.get("per_net", {})
         targets = []
         for cname in sorted({cfg.class_of(n) for n in nets} - {None}):
             c = cfg["classes"][cname]
             zt = c.get("z_diff") if kind == "pair" else c.get("z_se")
-            if zt:
-                targets.append({"class": cname, "target": float(zt), "tol": float(c.get("z_tol", 10.0))})
+            mine = sorted((n for n in nets if cfg.class_of(n) == cname and per.get(n, {}).get("len", 0.0) >= MIN_NET_MM),
+                          key=lambda n: -per[n]["len"])
+            if zt and mine:
+                lead = per[mine[0]]
+                targets.append({"class": cname, "target": float(zt), "tol": float(c.get("z_tol", 10.0)),
+                                "nets": mine[:12], "net_example": mine[0], "length_mm": round(sum(per[n]["len"] for n in mine), 1),
+                                "x": round(lead["x"], 3), "y": round(lead["y"], 3),
+                                "area": ctx.area_name(ctx.area_at([lead["x"]], [lead["y"]])[0])})
         if targets:
             row["targets"] = targets
             try:

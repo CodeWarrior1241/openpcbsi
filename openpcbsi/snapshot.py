@@ -644,9 +644,9 @@ def file_version(board_path):
     return int(m.group(1)) if m else None
 
 
-def _cli_has_downgrade():
+def _cli_has_downgrade(cli="kicad-cli"):
     try:
-        p = subprocess.run(["kicad-cli", "pcb", "--help"], capture_output=True, text=True, timeout=60)
+        p = subprocess.run([cli, "pcb", "--help"], capture_output=True, text=True, timeout=60)
         return "downgrade" in (p.stdout + p.stderr)
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -668,10 +668,11 @@ def maybe_downgrade(board_path, workdir):
                 return board_path
         except Exception as e:
             raise InputError(f"KiCad {pcbnew.Version()} could not read {board_path} (file version {ver}): {e}")
-    if _cli_has_downgrade():
+    cli = kicad_cli(board_path)
+    if _cli_has_downgrade(cli):
         os.makedirs(workdir, exist_ok=True)
         out = os.path.join(workdir, "downgraded_" + os.path.basename(board_path))
-        p = subprocess.run(["kicad-cli", "pcb", "downgrade", "--target", "10.0", "-o", out, board_path],
+        p = subprocess.run([cli, "pcb", "downgrade", "--target", "10.0", "-o", out, board_path],
                            capture_output=True, text=True)
         if p.returncode == 0 and os.path.exists(out):
             if (file_version(out) or 0) > FILE_VERSION_MAX:
@@ -755,40 +756,41 @@ def _check_copper_names(path, text):
 
 
 def _check_constructs(path):
+    """A KiCad 10.0 file (by its header) that holds a construct of a newer KiCad is not a file KiCad writes:
+    refused (kicad-monkey reads `(transform ...)` only in the files that may carry it)."""
     with open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
     _check_copper_names(path, text)
     hit = [re.sub(r"[^a-z_]", "", c.replace("\\b", "")) for c in NEWER_CONSTRUCTS if re.search(c, text)]
     if hit:
         gen = re.search(r'\(generator_version "([^"]+)"\)', text[:2000])
-        raise InputError(f"{os.path.basename(path)} uses {', '.join(hit)} (a KiCad newer than 10.0"
-                         + (f"; generator {gen.group(1)}" if gen else "") + "), which this openpcbsi does not read. "
-                         f"Save the board as KiCad 10.0 with KiCad 10.0 itself, and run again")
+        raise InputError(f"{os.path.basename(path)} has a KiCad 10.0 header but uses {', '.join(hit)} (a KiCad newer than 10.0"
+                         + (f"; generator {gen.group(1)}" if gen else "") + "): not a file KiCad writes. "
+                         f"Save the board again with the KiCad that made it, and run again")
+
+
+# The newest board-file version the file reader has been checked on (KiCad 10.99 as Backplane writes it,
+# with kicad-monkey 2026.12.4); a newer file is read with a note that it is unchecked.
+FILE_VERSION_READ_CHECKED = 20261031
 
 
 def _file_downgrade(board_path, workdir):
-    """Input contract (#1) without pcbnew: a file newer than KiCad 10.0 is downgraded by kicad-cli when
-    it can, else refused; a file (or a downgraded copy) that still holds a newer construct is refused."""
+    """Input contract (#1) for the file reader (T3): a KiCad 10.0 file, or a newer one (KiCad 10.99, as
+    Backplane's KiCad writes it), is read as it is, with no downgrade; kicad-monkey reads the newer
+    constructs (footprints placed by `(transform ...)`, ellipses). Zone refill, KiCad DRC and plots then use
+    a kicad-cli that opens the file (kicad_cli). A 10.0 file holding a newer construct is refused."""
     ver = file_version(board_path)
     if ver is None:
         raise InputError(f"{board_path} is not a KiCad board file (no '(version N)' header)")
     if ver <= FILE_VERSION_MAX:
         _check_constructs(board_path)
         return board_path
-    if _cli_has_downgrade():
-        os.makedirs(workdir, exist_ok=True)
-        out = os.path.join(workdir, "downgraded_" + os.path.basename(board_path))
-        p = subprocess.run(["kicad-cli", "pcb", "downgrade", "--target", "10.0", "-o", out, board_path], capture_output=True, text=True)
-        if p.returncode == 0 and os.path.exists(out):
-            if (file_version(out) or 0) > FILE_VERSION_MAX:
-                raise InputError(f"kicad-cli's downgrade of {os.path.basename(board_path)} is still file version {file_version(out)}")
-            _check_constructs(out)
-            print(f"openpcbsi: board file version {ver} downgraded to KiCad 10.0 -> {out}", file=sys.stderr)
-            return out
-    raise InputError(
-        f"{board_path} has file version {ver}, newer than this openpcbsi reads (file version {FILE_VERSION_MAX}, KiCad 10.0). "
-        f"Save the board as KiCad 10.0 in the tool that made it (for example `kicad-cli pcb downgrade --target 10.0` of that "
-        f"KiCad) and run again.")
+    with open(board_path, encoding="utf-8", errors="replace") as f:
+        _check_copper_names(board_path, f.read())
+    if ver > FILE_VERSION_READ_CHECKED:
+        print(f"openpcbsi: board file version {ver} is newer than the file reader has been checked on "
+              f"({FILE_VERSION_READ_CHECKED}); read as it is", file=sys.stderr)
+    return board_path
 
 
 def extract_file(board_path, cache_dir):
@@ -801,28 +803,74 @@ def extract_file(board_path, cache_dir):
     return snap
 
 
-_CLI_VERSION = None
+_CLI_VERSIONS = {}
 
 
-def kicad_cli_version():
-    """The version of the kicad-cli on the PATH (it refills zones and downgrades files), or "none"."""
-    global _CLI_VERSION
-    if _CLI_VERSION is None:
+def cli_version(cli="kicad-cli"):
+    """The version a kicad-cli reports ("10.0.8", "10.99.0"), "none" if it does not run."""
+    if cli not in _CLI_VERSIONS:
         try:
-            p = subprocess.run(["kicad-cli", "version"], capture_output=True, text=True, timeout=60)
-            _CLI_VERSION = (p.stdout or p.stderr).strip().splitlines()[0] if p.returncode == 0 and (p.stdout or p.stderr).strip() else "unknown"
+            p = subprocess.run([cli, "version"], capture_output=True, text=True, timeout=60)
+            out = (p.stdout or p.stderr).strip()
+            _CLI_VERSIONS[cli] = out.splitlines()[0] if p.returncode == 0 and out else "unknown"
         except (OSError, subprocess.TimeoutExpired):
-            _CLI_VERSION = "none"
-    return _CLI_VERSION
+            _CLI_VERSIONS[cli] = "none"
+    return _CLI_VERSIONS[cli]
 
 
-def cache_tag(rd):
+def _vtuple(v):
+    m = re.match(r"(\d+)\.(\d+)", v or "")
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+
+def cli_candidates():
+    """The kicad-cli programs openpcbsi may use, in order: $OPENPCBSI_KICAD_CLI, $BACKPLANE_KICAD_CLI (the KiCad
+    Backplane has selected), then `kicad-cli` on the PATH. Only those that run."""
+    out = []
+    for c in (os.environ.get("OPENPCBSI_KICAD_CLI"), os.environ.get("BACKPLANE_KICAD_CLI"), "kicad-cli"):
+        if c and c not in out and cli_version(c) not in ("none", "unknown"):
+            out.append(c)
+    return out
+
+
+def kicad_cli(board_path=None):
+    """T3: the kicad-cli for a board: the first candidate whose KiCad opens the board's file version (a
+    KiCad 10.0 file: any 10.x; a newer file, such as Backplane's KiCad 10.99: 10.99 or later). KiCad DRC, zone
+    refill, plots and 3D bodies all run with it, so a board saved by Backplane's KiCad is checked by that
+    KiCad, with its project's own rules, and not by a downgraded copy. Without a board: the first candidate."""
+    cands = cli_candidates()
+    if not cands:
+        raise InputError("no kicad-cli runs: install KiCad 10, or set OPENPCBSI_KICAD_CLI to a kicad-cli")
+    if not board_path:
+        return cands[0]
+    ver = file_version(board_path) or 0
+    need = (10, 0) if ver <= FILE_VERSION_MAX else (10, 99)
+    # the KiCad of the file's own generation first (a 10.0 file: a 10.0 kicad-cli, so that its zones are
+    # refilled and its DRC run as the KiCad that saved it would), then any newer one that opens it
+    same = [c for c in cands if _vtuple(cli_version(c))[:2] == need or (need == (10, 99) and _vtuple(cli_version(c)) >= need)]
+    for c in same + cands:
+        if _vtuple(cli_version(c)) >= need:
+            return c
+    raise InputError(f"{os.path.basename(board_path)} has file version {ver} (a KiCad newer than 10.0); no kicad-cli here opens "
+                     f"it ({', '.join(f'{c}: {cli_version(c)}' for c in cands)}). Set OPENPCBSI_KICAD_CLI (or "
+                     "BACKPLANE_KICAD_CLI) to the kicad-cli of the KiCad that saved the board")
+
+
+def kicad_cli_version(board_path=None):
+    """The version of the kicad-cli used for this board (it refills zones and plots), or "none"."""
+    try:
+        return cli_version(kicad_cli(board_path))
+    except InputError:
+        return "none"
+
+
+def cache_tag(rd, board_path=None):
     """What a cached reading depends on besides the board's bytes: the reader (for the file reader, the
     kicad-monkey version pinned in parsers.lock), whether zones were refilled, and the kicad-cli that
     refilled or downgraded them. A run with other settings reads the board again instead of reusing (or
     poisoning) another's reading."""
     refill = "norefill" if os.environ.get("OPENPCBSI_NO_REFILL") == "1" else "refill"
-    cli = re.sub(r"[^0-9A-Za-z.]+", "-", kicad_cli_version())[:40]
+    cli = re.sub(r"[^0-9A-Za-z.]+", "-", kicad_cli_version(board_path))[:40]
     if rd == "file":
         from . import parse
         km = re.sub(r"[^0-9A-Za-z.]+", "-", str(parse.lock()["kicad_monkey"]["version"]))[:24]
@@ -865,14 +913,14 @@ def load_or_extract(board_path, cache_dir, refresh=False, reader=None):
         _check_copper_names(board_path, f.read())
     sha = file_sha256(board_path)
     os.makedirs(cache_dir, exist_ok=True)
-    cpath = os.path.join(cache_dir, f"snapshot_{sha[:16]}_{cache_tag(rd)}.json.gz")
+    cpath = os.path.join(cache_dir, f"snapshot_{sha[:16]}_{cache_tag(rd, board_path)}.json.gz")
     with open(cpath + ".lock", "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         try:
             if os.path.exists(cpath) and not refresh:
                 with gzip.open(cpath, "rt") as f:
                     snap = json.load(f)
-                if snap.get("version") == SNAPSHOT_VERSION and snap.get("cache_tag") == cache_tag(rd):
+                if snap.get("version") == SNAPSHOT_VERSION and snap.get("cache_tag") == cache_tag(rd, board_path):
                     snap["board"] = board_path
                     return snap
             if rd == "pcbnew":
@@ -886,7 +934,7 @@ def load_or_extract(board_path, cache_dir, refresh=False, reader=None):
             snap["sha256"] = sha
             snap["downgraded"] = src if src != board_path else None   # G22: the report records it
             snap["kicad_file_version"] = file_version(board_path)
-            snap["cache_tag"] = cache_tag(rd)
+            snap["cache_tag"] = cache_tag(rd, board_path)
             _check_placement(snap)
             tmp = f"{cpath}.{os.getpid()}.tmp"
             with gzip.open(tmp, "wt") as f:

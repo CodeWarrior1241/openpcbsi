@@ -741,3 +741,86 @@ def som_board(out, name="som"):
         b.via(x, y + 0.8, "GND")
         b.track("F.Cu", [(x, y), (x, y + 0.8)], 0.25, "GND")
     return b.save()
+
+
+def own_via_board(out, name="own_via"):
+    """T1/T2: LANE1 on F.Cu from x = 5 to its own via at (20, 10), then on B.Cu to x = 35, over GND planes on In1
+    and In2. Known answer: the own via's clearance hole is no fail; another net's via N1 at (19.35, 10.35) has a
+    hole that merges with it and reaches under the centre line between x ~19.1 and the own hole (a fail);
+    a slot across In1 at x = 10-10.5 (a fail); via N3 at (14, 10.75) whose hole reaches only the side margin
+    (a margin warning, not a fail)."""
+    b = Board(_p(out, name), layers=4, size=(40, 20))
+    b.plane("In1.Cu", "GND")
+    b.plane("In2.Cu", "GND")
+    b.slot("In1.Cu", 10.0, 0, 10.5, 20)
+    b.track("F.Cu", [(5, 10), (20, 10)], 0.15, "LANE1")
+    b.via(20, 10, "LANE1", drill=0.3, size=0.6)
+    b.track("B.Cu", [(20, 10), (35, 10)], 0.15, "LANE1")
+    b.via(19.35, 10.35, "N1", drill=0.2, size=0.45)
+    b.via(14, 10.75, "N3", drill=0.3, size=0.6)
+    for ref, x, lay in (("U1", 5, "F"), ("U2", 35, "B")):
+        b.footprint(ref, "IC", x, 10, [{"num": 1, "net": "LANE1", "dx": 0, "dy": 0, "sx": 0.2}], side=lay)
+    return b.save()
+
+
+def connect_board(out, name="connect"):
+    """T5: +1V8 joins U3 (F.Cu) and U4 (B.Cu) only through its In2 plane, by two vias that end on F.Cu and B.Cu
+    (an inner plane reached by a via's barrel, not its end layers); OPEN's two pads are not joined at all.
+    Known answer, as KiCad's DRC finds: OPEN is the only incomplete net."""
+    b = Board(_p(out, name), layers=4, size=(40, 20))
+    b.plane("In1.Cu", "GND")
+    b.plane("In2.Cu", "+1V8")
+    for ref, x, side, net in (("U3", 8, "F", "+1V8"), ("U4", 32, "B", "+1V8"), ("U5", 8, "F", "OPEN"), ("U6", 32, "F", "OPEN")):
+        y = 6 if net == "+1V8" else 14
+        b.footprint(ref, "IC", x, y, [{"num": 1, "net": net, "dx": 0, "dy": 0, "sx": 0.8}], side=side)
+    b.track("F.Cu", [(8, 6), (10, 6)], 0.3, "+1V8")
+    b.via(10, 6, "+1V8")
+    b.track("B.Cu", [(30, 6), (32, 6)], 0.3, "+1V8")
+    b.via(30, 6, "+1V8")
+    return b.save()
+
+
+def supply_gap_board(out, name="supply_gap"):
+    """T4: LANE1 changes from F.Cu (over GND on In1) to B.Cu (over the +3V3 plane on In2) through a via that sits in a
+    3 x 3 mm gap of the +3V3 fill (no copper within 0.5 mm of it); a GND via 0.6 mm away joins In1. Known answer: In2
+    is a supply layer (its only zone is +3V3), so the return via needs to join In1 only: no return_via fail."""
+    b = Board(_p(out, name), layers=4, size=(40, 20))
+    b.plane("In1.Cu", "GND")
+    b.plane("In2.Cu", "+3V3")
+    b.slot("In2.Cu", 18.5, 8.5, 21.5, 11.5)
+    b.track("F.Cu", [(5, 10), (20, 10)], 0.15, "LANE1")
+    b.via(20, 10, "LANE1", drill=0.3, size=0.6)
+    b.track("B.Cu", [(20, 10), (35, 10)], 0.15, "LANE1")
+    b.via(20, 10.6, "GND", drill=0.3, size=0.45)
+    for ref, x, side in (("U1", 5, "F"), ("U2", 35, "B")):
+        b.footprint(ref, "IC", x, 10, [{"num": 1, "net": "LANE1", "dx": 0, "dy": 0, "sx": 0.2}], side=side)
+    return b.save()
+
+
+def stitched_supply_board(out, name="stitched_supply"):
+    """T7: six layers, In2 a signal layer between In1 (GND plane) and In3 (+3V3 plane), In4 GND; 96 GND stitching vias
+    whose pads on In3 make more than 2 % of In3 ground copper. Known answer: In3 has no ground zone, so In2's
+    reference is In1 alone (by zone fills, not by via pads)."""
+    b = Board(_p(out, name), layers=6, size=(40, 20))
+    b.plane("In1.Cu", "GND")
+    b.plane("In3.Cu", "+3V3")
+    b.plane("In4.Cu", "GND")
+    for i in range(16):
+        for j in range(6):
+            b.via(3 + 2.2 * i, 2.5 + 3 * j, "GND", drill=0.4, size=0.8)
+    b.track("In2.Cu", [(5, 11.25), (35, 11.25)], 0.15, "LANE1")
+    return b.save()
+
+
+def two_class_board(out, name="two_class"):
+    """T8: three pairs on F.Cu at w 0.12 / gap 0.15 over GND: LANE0_TX (class HS, 20 mm), USB1_D (class U, 5 mm), and
+    USB0_D (class U) with only 0.6 mm in that geometry and 10 mm at w 0.2. Known answer: the 0.12 / 0.15 geometry is
+    judged for HS on LANE0_TX and for U on USB1_D only (USB0_D's 0.6 mm is below 1 mm of its own)."""
+    b = Board(_p(out, name), layers=4, size=(40, 30))
+    b.plane("In1.Cu", "GND")
+    b.plane("In2.Cu", "GND")
+    b.pair("F.Cu", "LANE0_TX", 5, 25, 5, w=0.12, gap=0.15)
+    b.pair("F.Cu", "USB1_D", 5, 10, 12, w=0.12, gap=0.15)
+    b.pair("F.Cu", "USB0_D", 5, 5.6, 20, w=0.12, gap=0.15)
+    b.pair("F.Cu", "USB0_D", 8, 18, 20, w=0.2, gap=0.15)
+    return b.save()

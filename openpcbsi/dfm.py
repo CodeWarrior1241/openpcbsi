@@ -2009,12 +2009,14 @@ def _plot(board_path, layers, od, log):
     os.makedirs(od, exist_ok=True)
     open(os.path.join(od, PLOT_MARK), "w").write("plots made by openpcbsi dfm; this folder is emptied on the next run\n")
     refill = [] if os.environ.get("OPENPCBSI_NO_REFILL") else ["--check-zones"]
-    cmds = [["kicad-cli", "pcb", "export", "gerbers", "-o", od + os.sep, "-l", ",".join(layers), "--no-protel-ext"] + refill + [board_path],
-            ["kicad-cli", "pcb", "export", "drill", "-o", od + os.sep, "--format", "excellon", "--excellon-units", "mm",
+    from .snapshot import kicad_cli
+    cli = kicad_cli(board_path)
+    cmds = [[cli, "pcb", "export", "gerbers", "-o", od + os.sep, "-l", ",".join(layers), "--no-protel-ext"] + refill + [board_path],
+            [cli, "pcb", "export", "drill", "-o", od + os.sep, "--format", "excellon", "--excellon-units", "mm",
              "--excellon-zeros-format", "decimal", "--drill-origin", "absolute", "--excellon-separate-th", board_path],
-            ["kicad-cli", "pcb", "export", "pos", "--format", "csv", "--units", "mm", "--side", "both", "-o",
+            [cli, "pcb", "export", "pos", "--format", "csv", "--units", "mm", "--side", "both", "-o",
              os.path.join(od, os.path.splitext(os.path.basename(board_path))[0] + "-pos.csv"), board_path],
-            ["kicad-cli", "pcb", "export", "ipcd356", "-o", os.path.join(od, os.path.splitext(os.path.basename(board_path))[0] + ".d356"), board_path]]
+            [cli, "pcb", "export", "ipcd356", "-o", os.path.join(od, os.path.splitext(os.path.basename(board_path))[0] + ".d356"), board_path]]
     for c in cmds:
         p = subprocess.run(c, capture_output=True, text=True, timeout=900)
         if p.returncode != 0:

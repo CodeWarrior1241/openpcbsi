@@ -165,9 +165,18 @@ def _dru_skew(ctx, names):
         return cache[n]
 
     measurand = "tracks plus via spans, as KiCad measures it" if use_h else "tracks only (the project does not use stackup height)"
+    # T6: as KiCad resolves a constraint, a net takes the skew constraint of the LAST rule in the file whose
+    # condition matches it (a later, more specific rule replaces an earlier, general one); the skew is then
+    # judged across the nets that took the same rule. Judging every matching rule on its own judged pairs
+    # against a general rule that a later rule of the same file had replaced.
+    winner = {}
+    for k, (name, mx, per_pair, pred) in enumerate(rules):
+        for n in names:
+            if len(b.tracks_of(n)) and pred(n, b.kicad_class.get(n)):
+                winner[n] = k
     out = []
-    for name, mx, per_pair, pred in rules:
-        covered = sorted(n for n in names if pred(n, b.kicad_class.get(n)) and len(b.tracks_of(n)))
+    for k, (name, mx, per_pair, pred) in enumerate(rules):
+        covered = sorted(n for n, w in winner.items() if w == k)
         if per_pair:
             groups, seen = [], set()
             for n in covered:

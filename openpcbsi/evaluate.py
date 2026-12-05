@@ -299,7 +299,12 @@ def kicad_drc(board, out_dir, cfg, log=print):
     stem = os.path.splitext(board)[0]
     parity = os.path.exists(stem + ".kicad_sch")
     out = os.path.join(out_dir, "kicad_drc.json")
-    cmd = ["kicad-cli", "pcb", "drc", "--severity-all", "--refill-zones", "--format", "json", "-o", out]
+    from .snapshot import kicad_cli, InputError
+    try:
+        cli = kicad_cli(board)
+    except InputError as e:
+        return [_f("kicad_drc", "EV", "EV1", "warn", f"KiCad DRC could not run: {e}", extra="run")], {"ran": False}
+    cmd = [cli, "pcb", "drc", "--severity-all", "--refill-zones", "--format", "json", "-o", out]
     if parity:
         cmd.append("--schematic-parity")
     cmd.append(board)
@@ -610,7 +615,8 @@ def run(board, cfg_path=None, waivers=None, families=None, checks=None, out_dir=
                 for sev, msg in emplan.judge(j, base):
                     findings.append(_f("em_region", "FS", "FS9", sev, msg, j["nets"], j.get("parts", []), extra=j["name"]))
     from . import stage as stage_mod
-    st = stage_mod.analyse(b.snap)
+    # T5: KiCad's own connectivity when its DRC ran in this evaluation, else openpcbsi's from the copper
+    st = stage_mod.analyse(b.snap, os.path.join(od, "kicad_drc.json") if (drc_meta or {}).get("ran") else None)
     if stage:
         st["stage"], st["stage_set_by"] = stage, "--stage"
     st["pending"] = apply_stage(findings, st)
@@ -627,7 +633,8 @@ def run(board, cfg_path=None, waivers=None, families=None, checks=None, out_dir=
         "waivers_file": os.path.abspath(waivers) if waivers else None, "waivers_hash": whash,
         "solver_versions": dict(validate.SOLVER_VERSIONS), "kipi": (rep.get("kipi") or {}).get("lock"),
         "kicad_drc": drc_meta, "exit_code": code, "families": famcard, "checks": per, "waivers": wstat,
-        "stage": st["stage"], "incomplete_nets": st["incomplete_nets"][:200], "unrouted_pads": st["unrouted_pads"],
+        "stage": st["stage"], "stage_source": st.get("stage_source"), "incomplete_nets": st["incomplete_nets"][:200],
+        "unrouted_pads": st["unrouted_pads"],
         "since": since_report(since, findings) if since else None,
         "em_jobs": em_jobs,
         "counts": {s: sum(1 for f in findings if f["severity"] == s and not f["waived"] and not f["area"])

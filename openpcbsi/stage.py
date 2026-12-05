@@ -1,11 +1,17 @@
-"""Layout stage (#29): placement, routing or final, from the board's own copper.
+"""Layout stage (#29): placement, routing or final.
 
-A net is incomplete when its pads fall into more than one copper island (pads, tracks, vias and zone
-fills joined where they touch). The stage is `placement` when no signal track exists yet, `routing`
-while any net with two or more pads is incomplete, `final` otherwise. During placement and routing,
-findings that only say "this is not connected yet" become `pending` instead of `fail`.
+The stage is `placement` when no signal track exists yet, `routing` while any net with two or more pads
+is incomplete, `final` otherwise. During placement and routing, findings that only say "this is not
+connected yet" become `pending` instead of `fail`.
+
+T5: which nets are incomplete comes from KiCad's own connectivity when its DRC ran in the same evaluation
+(its `unconnected_items`: KiCad is the authority on what is connected). Without that DRC, from the board's
+copper by shape: pads by their outlines, tracks by their width, vias on every copper layer they span, zone
+fills by their polygons, joined where they overlap on a layer. (The first version joined a pad by a circle at
+its centre and a via only on its end layers: on a routed 8-layer board it found 155 nets "incomplete" that
+KiCad's DRC found connected.)
 """
-import math
+import re
 from collections import defaultdict
 
 
@@ -27,16 +33,37 @@ class _UF:
             self.p[ra] = rb
 
 
-def _pip(x, y, ring):
-    inside = False
-    for i in range(len(ring)):
-        (xa, ya), (xb, yb) = ring[i - 1], ring[i]
-        if (ya > y) != (yb > y) and x < xa + (y - ya) * (xb - xa) / (yb - ya):
-            inside = not inside
-    return inside
+def from_drc(drc):
+    """Incomplete nets and unconnected count from a KiCad DRC report (dict or path), or None."""
+    if isinstance(drc, str):
+        import json
+        import os
+        if not os.path.exists(drc):
+            return None
+        drc = json.load(open(drc))
+    if not isinstance(drc, dict):
+        return None
+    items = drc.get("unconnected_items", [])
+    nets = set()
+    for v in items:
+        for it in v.get("items", []):
+            nets.update(re.findall(r"\[([^\]]+)\]", it.get("description", "")))
+    return {"incomplete_nets": sorted(nets), "unrouted_pads": len(items), "stage_source": "kicad drc"}
 
 
-def analyse(snap):
+def _layer_span(snap, top, bot):
+    order = snap.get("copper_layers") or []
+    if top in order and bot in order:
+        a, b = sorted((order.index(top), order.index(bot)))
+        return order[a:b + 1]
+    return [top, bot]
+
+
+def _geometry(snap):
+    """From the copper by shape (shapely, from kicad-monkey's dependencies): incomplete nets, open pads."""
+    from .parse import use
+    use()
+    from shapely import geometry, strtree
     by_net = defaultdict(lambda: {"pads": [], "tracks": [], "vias": [], "zones": []})
     for i, p in enumerate(snap["pads"]):
         if p["net"]:
@@ -48,72 +75,66 @@ def analyse(snap):
         if v["net"]:
             by_net[v["net"]]["vias"].append(i)
     for i, z in enumerate(snap["zones"]):
-        if z.get("net") and z.get("polys"):
+        if z.get("net") and z.get("polys") and not z.get("rule_area"):
             by_net[z["net"]]["zones"].append(i)
+    allcu = snap.get("copper_layers") or []
     incomplete, open_pads = [], 0
     for net, it in by_net.items():
         if len(it["pads"]) < 2:
             continue
-        uf = _UF()
-        pts = []      # (x, y, layer or None for all layers, reach, node)
+        items = []                    # (layer, geometry, node)
         for i in it["pads"]:
             p = snap["pads"][i]
-            r = max(p.get("sx") or 0, p.get("sy") or 0) / 2
-            for l in p["layers"] or [None]:
-                pts.append((p["x"], p["y"], l, r, ("p", i)))
+            polys = [geometry.Polygon(poly[0], poly[1:]) for poly in (p.get("poly") or []) if poly and len(poly[0]) >= 3]
+            g = polys[0] if len(polys) == 1 else (geometry.MultiPolygon(polys) if polys else None)
+            if g is None or not g.is_valid:
+                g = geometry.Point(p["x"], p["y"]).buffer(max(p.get("sx") or 0, p.get("sy") or 0, 0.01) / 2)
+            for l in (p["layers"] or allcu):
+                items.append((l, g, ("p", i)))
         for i in it["tracks"]:
             t = snap["tracks"][i]
-            uf.union(("t", i, 0), ("t", i, 1))
-            pts.append((t["x1"], t["y1"], t["layer"], t["w"] / 2, ("t", i, 0)))
-            pts.append((t["x2"], t["y2"], t["layer"], t["w"] / 2, ("t", i, 1)))
+            g = geometry.LineString([(t["x1"], t["y1"]), (t["x2"], t["y2"])]).buffer(max(t["w"], 1e-3) / 2, quad_segs=4)
+            items.append((t["layer"], g, ("t", i)))
         for i in it["vias"]:
             v = snap["vias"][i]
-            for l in v["span"]:
-                pts.append((v["x"], v["y"], l, v["d"] / 2, ("v", i)))
-        # join points that touch (same layer, or a through pad on any layer)
-        cell = 0.5
-        grid = defaultdict(list)
-        for k, (x, y, l, r, node) in enumerate(pts):
-            grid[(int(x // cell), int(y // cell))].append(k)
-        for k, (x, y, l, r, node) in enumerate(pts):
-            gx, gy = int(x // cell), int(y // cell)
-            for dx in (-1, 0, 1):
-                for dy in (-1, 0, 1):
-                    for k2 in grid.get((gx + dx, gy + dy), ()):
-                        if k2 <= k:
-                            continue
-                        x2, y2, l2, r2, node2 = pts[k2]
-                        if l is not None and l2 is not None and l != l2:
-                            continue
-                        if math.hypot(x - x2, y - y2) <= r + r2 + 1e-3:
-                            uf.union(node, node2)
-        # a point inside a zone fill of its layer joins that fill
+            g = geometry.Point(v["x"], v["y"]).buffer(v["d"] / 2, quad_segs=4)
+            for l in _layer_span(snap, *v["span"]):
+                items.append((l, g, ("v", i)))
         for i in it["zones"]:
             z = snap["zones"][i]
             for j, poly in enumerate(z["polys"]):
-                for (x, y, l, r, node) in pts:
-                    if l not in (None, z["layer"]):
-                        continue
-                    if _pip(x, y, poly[0]) and not any(_pip(x, y, h) for h in poly[1:]):
-                        uf.union(node, ("z", i, j))
-        # tracks crossing pads mid-segment (a pad on the track, not at its end)
-        for i in it["tracks"]:
-            t = snap["tracks"][i]
-            for j in it["pads"]:
-                p = snap["pads"][j]
-                if p["layers"] and t["layer"] not in p["layers"]:
-                    continue
-                ax, ay, bx, by = t["x1"], t["y1"], t["x2"], t["y2"]
-                L2 = (bx - ax) ** 2 + (by - ay) ** 2
-                u = 0 if L2 == 0 else max(0, min(1, ((p["x"] - ax) * (bx - ax) + (p["y"] - ay) * (by - ay)) / L2))
-                if math.hypot(ax + u * (bx - ax) - p["x"], ay + u * (by - ay) - p["y"]) <= max(p.get("sx") or 0, p.get("sy") or 0) / 2 + t["w"] / 2:
-                    uf.union(("t", i, 0), ("p", j))
+                if poly and len(poly[0]) >= 3:
+                    g = geometry.Polygon(poly[0], poly[1:])
+                    if not g.is_valid:
+                        g = g.buffer(0)
+                    items.append((z["layer"], g, ("z", i, j)))
+        uf = _UF()
+        by_layer = defaultdict(list)
+        for k, (l, g, node) in enumerate(items):
+            by_layer[l].append(k)
+            uf.find(node)
+        for l, ks in by_layer.items():
+            geoms = [items[k][1] for k in ks]
+            tree = strtree.STRtree(geoms)
+            for a, k in enumerate(ks):
+                for b in tree.query(geoms[a], predicate="intersects"):
+                    if b > a:
+                        uf.union(items[k][2], items[ks[b]][2])
         roots = defaultdict(list)
         for i in it["pads"]:
             roots[uf.find(("p", i))].append(i)
         if len(roots) > 1:
             incomplete.append(net)
             open_pads += sum(len(v) for v in sorted(roots.values(), key=len)[:-1])
+    return {"incomplete_nets": sorted(incomplete), "unrouted_pads": open_pads, "stage_source": "openpcbsi geometry"}
+
+
+def analyse(snap, drc=None):
+    """{stage, incomplete_nets, unrouted_pads, stage_source}. `drc`: the KiCad DRC report of this board
+    (a dict or the path of kicad_drc.json), used when it exists."""
+    res = from_drc(drc) if drc is not None else None
+    if res is None:
+        res = _geometry(snap)
     signal_tracks = [t for t in snap["tracks"] if t["net"]]
-    stage = "placement" if not signal_tracks else ("routing" if incomplete else "final")
-    return {"stage": stage, "incomplete_nets": sorted(incomplete), "unrouted_pads": open_pads}
+    res["stage"] = "placement" if not signal_tracks else ("routing" if res["incomplete_nets"] else "final")
+    return res

@@ -27,7 +27,8 @@ def export(board, cache_dir):
     out = os.path.join(cache_dir, f"bodies_{h}.glb")
     if not os.path.exists(out):
         tmp = out + f".{os.getpid()}.tmp.glb"
-        p = subprocess.run(["kicad-cli", "pcb", "export", "glb", "--no-board-body", "-f", "-o", tmp, board],
+        from .snapshot import kicad_cli
+        p = subprocess.run([kicad_cli(board), "pcb", "export", "glb", "--no-board-body", "-f", "-o", tmp, board],
                            capture_output=True, text=True, timeout=1800)
         if p.returncode != 0 or not os.path.exists(tmp):
             return None
