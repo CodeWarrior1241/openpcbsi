@@ -235,6 +235,10 @@ def judge_pdn(rep, cfg):
                 out.append(_f("pdn", "SD", "G11", "warn", f"{r['rail']}: not evaluated: {r['problem']}", [r.get("net")],
                               extra="problem"))
             continue
+        if r.get("loads_not_connected"):
+            nc = r["loads_not_connected"]
+            out.append(_f("pdn", "SD", "G11", "warn", f"{r['rail']}: {len(nc)} load pads not connected to the source in copper "
+                          f"({', '.join(nc[:6])}); |Z| is judged at the others only", [r.get("net")], extra="problem"))
         rail = cfg["rails"].get(r["rail"], {})
         assumed = [k for k in rail.get("assumed", []) if k in PDN_INPUTS]
         if rail.get("current_assumed"):

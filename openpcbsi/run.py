@@ -224,6 +224,9 @@ def run_loaded(b, cfg, ctx, checks=None, out_dir=None, label=None, log=print, ru
                                        "validation": "KiPI accuracy suite (upstream)"}
         else:
             for r in own:
+                if r.get("problem"):
+                    log(f"  {r['rail']:10s} not evaluated: {r['problem']}")
+                    continue
                 opt = r.get("optimiser", {})
                 log(f"  {r['rail']:10s} Zt {r.get('target_ohm', 0)*1000:7.2f} mOhm  max |Z| {r.get('max_Z_ohm', 0)*1000:8.2f} mOhm "
                     f"({r.get('max_ratio', 0):.2f} x) at {r.get('f_at_max_hz', 0)/1e6:6.1f} MHz;  optimiser: "

@@ -2668,6 +2668,60 @@ def t90_return_supply():
     return ok(f"In2 (+3V3 only) not required; nearest ground via joining In1 at {w} mm")
 
 
+def _dc_row(rep, rail):
+    d = (rep or {}).get("checks", {}).get("dc") or {}
+    return next((x for x in (d.get("rails", []) if isinstance(d, dict) else d) if x.get("rail") == rail), None)
+
+
+@case(91, "DC drop: a pad joined to a pour only by thermal-relief spokes (its centre in the pour's cut-out) is connected, as KiCad connects it")
+def t91_thermal_spokes():
+    d = out_dir("t91")
+    cfg = toml(os.path.join(d, "r.toml"), """
+[rails.P28]
+net = "+28V"
+v = 28.0
+current_a = 2.0
+source = "J1"
+loads = ["U1"]
+""")
+    rows = {}
+    for conn in ("thermal", "full"):
+        b = boards.thermal_rail_board(d, "rail_" + conn, connect=conn)
+        r = evaluate(b, "-c", cfg, "--checks", "dc", "--no-drc", out=os.path.join(d, "run_" + conn))
+        row = _dc_row(r["rep"], "P28")
+        need(row, f"{conn}: no DC result: {r['err'][-300:]}")
+        need(not row.get("problems"), f"{conn}: {row.get('problems')}")
+        need(row.get("drop_mv") is not None and row["drop_mv"] > 0, f"{conn}: drop {row.get('drop_mv')}")
+        rows[conn] = row["drop_mv"]
+    need(rows["full"] <= rows["thermal"] <= rows["full"] + 5.0,
+         f"spokes {rows['thermal']} mV against solid {rows['full']} mV (expected equal or a little more)")
+    return ok(f"through spokes {rows['thermal']:.2f} mV, solid {rows['full']:.2f} mV at 2 A")
+
+
+@case(92, "PDN: a rail whose loads are not connected to the source in copper gets no verdict (pending/not evaluated), never a pass at 0 ohm")
+def t92_pdn_unconnected():
+    d = out_dir("t92")
+    b = boards.rail_board(d, "unrouted", unrouted=True, second_rail=False)
+    cfg = toml(os.path.join(d, "r.toml"), """
+[rails.V1V8]
+net = "+1V8"
+v = 1.8
+current_a = 1.5
+source = "U1"
+loads = ["U2"]
+ripple_pct = 3.0
+step_a = 0.5
+""")
+    r = evaluate(b, "-c", cfg, "--checks", "pdn", "--no-drc")
+    need(r["ev"], f"no evaluation: {r['err'][-300:]}")
+    mine = [f for f in r["ev"]["findings"] if f["check"] == "pdn" and "V1V8" in f["reason"]]
+    need(mine, "no PDN finding for the unconnected rail")
+    passed = [f["reason"] for f in mine if f["severity"] == "pass"]
+    need(not passed, f"a verdict on an unconnected rail: {passed}")
+    need(any("no load pad" in f["reason"] for f in mine), f"not reported as unconnected: {[f['reason'] for f in mine]}")
+    return ok(f"{mine[0]['severity']}: {mine[0]['reason'][:100]}")
+
+
 @case(80,"Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)
 def t80_built_boards():
     sys.path.insert(0, os.path.join(ROOT, "tests", "harness"))

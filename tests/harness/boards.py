@@ -658,6 +658,22 @@ def thermal_board(out, name="thermal_relief"):
     return b.save()
 
 
+def thermal_rail_board(out, name="thermal_rail", connect="thermal"):
+    """2 layers; a +28V pour on F.Cu joined to every pad by `connect` (thermal spokes or solid), GND on B.Cu.
+    Entry J1 (through-hole pin) at one end, load U1 (two SMD pads) at the other, no tracks: the pour is the only
+    copper between them. Known answer: J1 and U1 are connected (KiCad connects through the spokes), and the drop
+    with spokes is at least the drop with solid joins, by little more than the spokes' own resistance."""
+    b = Board(_p(out, name), layers=2, size=(40, 20))
+    b.plane("F.Cu", "+28V", connect=connect)
+    b.plane("B.Cu", "GND", connect=connect)
+    b.footprint("J1", "Conn_01x02", 4, 10, [
+        {"num": 1, "net": "+28V", "dx": 0, "dy": -1.27, "sx": 1.7, "kind": "pth", "drill": 1.0},
+        {"num": 2, "net": "GND", "dx": 0, "dy": 1.27, "sx": 1.7, "kind": "pth", "drill": 1.0}])
+    b.footprint("U1", "LOAD", 34, 10, [{"num": 1, "net": "+28V", "dx": 0, "dy": -1.5, "sx": 1.5, "sy": 1.5},
+                                       {"num": 2, "net": "+28V", "dx": 0, "dy": 1.5, "sx": 1.5, "sy": 1.5}])
+    return b.save()
+
+
 KICAD6_BOARD = """(kicad_pcb (version 20221018) (generator pcbnew)
   (general (thickness 1.6))
   (paper "A4")

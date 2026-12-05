@@ -35,7 +35,7 @@ physics invariant). `blocked` means the test needs an input this machine does no
 | 27 | Planeless boards and split grounds: return path judged without planes; ground network solved | pass | planeless rule; AGND/DGND split crossing found; ground rise 32.8 mV (I R 32.8) |
 | 28 | Current and heat: IPC-2152 trace rise within 30 % of IPC-2221; via current judged | pass | rise 234 C (IPC-2221 234 C) |
 | 29 | Layout stage: an unrouted board gives 'pending', not fails | pass | unrouted connections are pending |
-| 30 | Speed: rule checks on a 100 x 100 mm 6-layer board in < 30 s; results written per check | pass | 8.6 s |
+| 30 | Speed: rule checks on a 100 x 100 mm 6-layer board in < 30 s; results written per check | pass | 9.2 s |
 | 31 | Guidance: DC drop budget sums to the total; fix hints; width for a target impedance | pass | budget sums; hint present; plan w=0.1195 mm |
 | 71 | Connectivity: a via on a track's body (no track end on it) joins the track, as KiCad connects it; the DC network carries the current through it | pass | KiCad: connected; drop 43.74 mV (vias on track bodies) vs 43.74 mV (track ends on the vias) |
 | 32 | Library API and live board: a snapshot, and the board open in KiCad, give the CLI's findings | pass | API = CLI (4 RP findings); live board through KiCad's IPC API = saved file (8 findings) |
@@ -83,6 +83,8 @@ physics invariant). `blocked` means the test needs an input this machine does no
 | 88 | Reference layers (T7): a supply plane carrying ground via pads (over 2 % of the layer) is not a reference; the decision is from zone fills | pass | In2 -> In1 only; ground via pads are 5.6 % of In3, its ground fill 0 % |
 | 89 | Impedance (T8): judged per class on that class's own nets with at least 1 mm in the geometry; findings name a net of the class | pass | HS on LANE0_TX (40.0 mm), U on USB1_D (10.0 mm), USB0_D's 0.6 mm not judged |
 | 90 | Return vias (T4): a via in a gap of a supply plane is not asked for a ground via joining that plane; the layer's zones decide | pass | In2 (+3V3 only) not required; nearest ground via joining In1 at 0.6 mm |
+| 91 | DC drop: a pad joined to a pour only by thermal-relief spokes (its centre in the pour's cut-out) is connected, as KiCad connects it | pass | through spokes 3.25 mV, solid 2.84 mV at 2 A |
+| 92 | PDN: a rail whose loads are not connected to the source in copper gets no verdict (pending/not evaluated), never a pass at 0 ohm | pass | pending: V1V8: not evaluated: no load pad is connected to the source in copper (not connected: ['U2.1', 'U2.2 |
 | 80 | Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist) | pass | antmicro_si: fail same_net_gap 0f/6w, fab_drill 4f/0w, via_pad 27f/0w, silk 0f/3w; jetson_thor: fail same_net_gap 0f/207w, fab_drill 7f/1w, mask_web 3f/0w, mask |
 | 58 | Automatic 3D regions on a multi-sheet design: hierarchical and '../' net names give safe job files and run folders | pass | /serdes/ -> ['cap_C2', 'via_serdes_LANE0_RXC_N']; /../../../../ESC3/ -> ['cap_C1', 'via_ESC3_LANE0_RXC_P']; region run folders inside runs/em; nothing written o |
 | 59 | 3D pre-flight: another net's track crossing the absorbing side cleanly (45 degrees) passes; one ending near it or running along it is refused | pass | diagonal crossing passes; end and parallel run refused; far stub left out; clearance floor 1250 um |

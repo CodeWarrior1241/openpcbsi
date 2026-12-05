@@ -164,9 +164,16 @@ class Network:
             n = self.add_node("pad", p["layer_ids"][0], p["x"], p["y"], f"{p['ref']}.{p['num']}")
             self.pad_node[(p["ref"], p["num"], p["x"], p["y"])] = n
             for li in p["layer_ids"]:
+                r_pad = max(p["sx"], p["sy"]) / 2
                 cn = self.cell_at(li, p["x"], p["y"])
                 if cn is not None:
-                    self.add_branch(n, cn, "link", self._spread(li, max(p["sx"], p["sy"]) / 2))
+                    self.add_branch(n, cn, "link", self._spread(li, r_pad))
+                    continue
+                # the pad's centre sits in the pour's cut-out (a thermal relief round a pin or its drill):
+                # join the pour cells that the pad's own copper overlaps, i.e. the spokes, sharing the link
+                cells = self.pad_cells(li, p)
+                for c in cells:
+                    self.add_branch(n, c, "link", self._spread(li, r_pad) * len(cells))
         # --- vias: a node per connected layer
         vtl, vzl = ctx.via_track_layers(), ctx.via_zone_layers()
         V = b.vias
@@ -290,6 +297,33 @@ class Network:
                 if 0 <= ii < idx.shape[0] and 0 <= jj < idx.shape[1] and idx[ii, jj] >= 0:
                     best = int(idx[ii, jj])
         return best
+
+    def pad_cells(self, li, p):
+        """Pour cells on layer li that the pad's copper overlaps: cell centres inside the pad's shape there, else
+        cells with a corner inside it (spokes that only reach the pad's edge)."""
+        if li not in self.cell_index:
+            return []
+        from .model import pad_poly
+        rings = [r for poly in (pad_poly(p, self.b.layers[li]) or []) for r in poly]
+        if not rings:
+            return []
+        idx, _ = self.cell_index[li]
+        g, cs = self.b.grid(), self.cell
+        pts = np.concatenate([np.asarray(r, dtype=float) for r in rings])
+        (xa, ya), (xb, yb) = pts.min(axis=0) - cs, pts.max(axis=0) + cs
+        j0, j1 = max(0, int((xa - g.x0) // cs)), min(idx.shape[1], int((xb - g.x0) // cs) + 1)
+        i0, i1 = max(0, int((ya - g.y0) // cs)), min(idx.shape[0], int((yb - g.y0) // cs) + 1)
+        sub = idx[i0:i1, j0:j1]
+        ii, jj = np.nonzero(sub >= 0)
+        if not len(ii):
+            return []
+        cx, cy = g.x0 + (jj + j0 + 0.5) * cs, g.y0 + (ii + i0 + 0.5) * cs
+        inside = geom.points_in_rings(cx, cy, rings)
+        if not inside.any():
+            h = cs / 2
+            for dx, dy in ((-h, -h), (-h, h), (h, -h), (h, h)):
+                inside |= geom.points_in_rings(cx + dx, cy + dy, rings)
+        return [int(v) for v in sub[ii[inside], jj[inside]]]
 
     def _spread(self, li, r_mm):
         t = self.b.stack.cu(self.b.layers[li])["t"] * 1e-3
@@ -781,7 +815,14 @@ def pdn_impedance(ctx, rail_name, rail, log=print, optimise=True):
     keep = np.flatnonzero(comp == main)
     remap = -np.ones(net.N, np.int64)
     remap[keep] = np.arange(len(keep))
+    floating = [p["ref"] + "." + p["num"] for n, p in loads if comp[n] != main]
     loads = [(n, p) for n, p in loads if comp[n] == main]
+    if not loads:
+        # with no load in the source's copper the port vector is empty and |Z| comes out 0: no verdict
+        out["problem"] = f"no load pad is connected to the source in copper (not connected: {floating[:6]})"
+        return out
+    if floating:
+        out["loads_not_connected"] = floating
     unread = []
     caps = cap_models(ctx, rail["net"], unread)
     if unread:
