@@ -92,6 +92,72 @@ def raw_nets(text):
     return res
 
 
+def _children(text, a, b):
+    """The direct children `(...)` of the block text[a:b], as (from, to) offsets."""
+    out, depth, k, start = [], 0, a + 1, None
+    while k < b - 1:
+        c = text[k]
+        if c == '"':
+            k = text.index('"', k + 1)
+            while text[k - 1] == "\\":
+                k = text.index('"', k + 1)
+        elif c == "(":
+            depth += 1
+            if depth == 1:
+                start = k
+        elif c == ")":
+            if depth == 1:
+                out.append((start, k + 1))
+            depth -= 1
+        k += 1
+    return out
+
+
+def raw_placements(text):
+    """Each board footprint's placement (x, y, angle), in file order, read from the file text by openpcbsi.
+    Files before KiCad 10.99 write `(at x y angle)`; KiCad 10.99 (file version 20261031) writes
+    `(transform (translate x y) (rotate angle) (scale 1 1))` instead, which KiCadFiles 1.0.5 does not read.
+    The angle and the side (layer) keep their meaning. A scale other than 1 1, or a transform child not listed
+    here, is refused rather than guessed."""
+    import re
+    num = r"(-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?)"
+    rx = {"at": re.compile(r"\(at\s+" + num + r"\s+" + num + r"(?:\s+" + num + r")?\s*\)"),
+          "translate": re.compile(r"\(translate\s+" + num + r"\s+" + num + r"\s*\)"),
+          "rotate": re.compile(r"\(rotate\s+" + num + r"\s*\)"),
+          "scale": re.compile(r"\(scale\s+" + num + r"\s+" + num + r"\s*\)")}
+    root = _blocks(text, 0, len(text), "kicad_pcb")[0]
+    out = []
+    for fa, fb in _blocks(text, root[0] + 1, root[1] - 1, "footprint"):
+        place = None
+        for ca, cb in _children(text, fa, fb):
+            head = text[ca + 1:cb].split(None, 1)[0].rstrip(")")
+            if head == "at":
+                m = rx["at"].fullmatch(text, ca, cb)
+                if m:
+                    place = (float(m.group(1)), float(m.group(2)), float(m.group(3) or 0.0))
+            elif head == "transform":
+                x = y = None
+                ang, sc = 0.0, (1.0, 1.0)
+                for ta, tb in _children(text, ca, cb):
+                    th = text[ta + 1:tb].split(None, 1)[0].rstrip(")")
+                    m = rx[th].fullmatch(text, ta, tb) if th in ("translate", "rotate", "scale") else None
+                    if m is None:
+                        raise ValueError(f"footprint at offset {fa}: transform child {text[ta:tb][:40]!r} is not read")
+                    if th == "translate":
+                        x, y = float(m.group(1)), float(m.group(2))
+                    elif th == "rotate":
+                        ang = float(m.group(1))
+                    else:
+                        sc = (float(m.group(1)), float(m.group(2)))
+                if x is None:
+                    raise ValueError(f"footprint at offset {fa}: transform without translate")
+                if sc != (1.0, 1.0):
+                    raise ValueError(f"footprint at offset {fa}: transform scale {sc} is not read")
+                place = (x, y, ang)
+        out.append(place)
+    return out
+
+
 def _v(x, default=None):
     return getattr(x, "value", x) if x is not None else default
 
@@ -102,7 +168,9 @@ def extract(board_path):
     from ..snapshot import _arc_points
     pcb = KicadPcb.from_file(board_path, ParseStrictness.SILENT)
     names = {n.number: n.name for n in (pcb.nets or [])}
-    rn = raw_nets(open(board_path, encoding="utf-8").read()) if not names else None
+    text = open(board_path, encoding="utf-8").read()
+    rn = raw_nets(text) if not names else None
+    placed = None
 
     def net(x):
         v = _v(x)
@@ -133,13 +201,24 @@ def extract(board_path):
         props = {p.key: p.value for p in fp.properties or []}
         pnets = rn["pads"][kf] if rn and kf < len(rn["pads"]) else None
         ref = props.get("Reference", "")
-        a = math.radians(-(fp.at.angle or 0.0))
+        if getattr(fp, "at", None) is not None:
+            fx, fy, fr = fp.at.x, fp.at.y, float(fp.at.angle or 0.0)
+        else:
+            # KiCad 10.99 writes the placement as a transform block, which KiCadFiles does not read
+            if placed is None:
+                placed = raw_placements(text)
+                if len(placed) != len(pcb.footprints):
+                    raise ValueError(f"{len(placed)} footprints in the file text, {len(pcb.footprints)} read by KiCadFiles")
+            if placed[kf] is None:
+                raise ValueError(f"footprint {ref or kf}: no placement in the file")
+            fx, fy, fr = placed[kf]
+        a = math.radians(-fr)
         c, s_ = math.cos(a), math.sin(a)
-        fps.append({"ref": ref, "value": props.get("Value", ""), "fpid": fp.library_link or "", "x": fp.at.x, "y": fp.at.y,
-                    "rot": float(fp.at.angle or 0.0), "side": "B" if fp.layer.name == "B.Cu" else "F"})
+        fps.append({"ref": ref, "value": props.get("Value", ""), "fpid": fp.library_link or "", "x": fx, "y": fy,
+                    "rot": fr, "side": "B" if fp.layer.name == "B.Cu" else "F"})
         for kp, p in enumerate(fp.pads or []):
             kind = {"thru_hole": "pth", "smd": "smd", "connect": "conn", "np_thru_hole": "npth"}.get(str(_v(p.type)), "other")
-            x, y = fp.at.x + p.at.x * c - p.at.y * s_, fp.at.y + p.at.x * s_ + p.at.y * c
+            x, y = fx + p.at.x * c - p.at.y * s_, fy + p.at.x * s_ + p.at.y * c
             drill = dy = 0.0
             if kind in ("pth", "npth") and "drill" in getattr(p, "_parsed_fields", ()):
                 drill = float(p.drill.diameter or 0.0)

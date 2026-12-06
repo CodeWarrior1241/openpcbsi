@@ -385,8 +385,8 @@ def t_em_mesh_cost():
     """3D mesh and cost: no two mesh lines closer than 5 um after mirroring about a pair; a run predicted to take too long or to stop on the step limit is refused before solving"""
     sys.path.insert(0, os.path.dirname(HERE))
     from openpcbsi import region3d as r3
-    # the revision D split region: a pair centre that is not on the 1 nm grid; mirroring the rounded
-    # lines gave two lines 1 nm apart (a 1000 times shorter time step)
+    # a pair centre that is not on the 1 nm grid: mirroring rounded lines must not leave two lines 1 nm apart
+    # (a 1000 times shorter time step)
     c = 78598.9615
     fixed = [c - 251.0, c - 131.0, c + 131.0, c + 251.0, c - 247.6, c + 247.6]
     Y = r3.mesh_axis_sym(75290.0, 82290.0, c, fixed, [(c - 400, c + 400, 10.0)], 120.0)
@@ -497,11 +497,11 @@ def t_em_variants_and_stops():
 
 
 def t_em_grid_agreement():
-    """3D grids are compared on what is reported: the six rev D regions' grids (three wrongly rejected before) are accepted, grids that straddle the limit are undecided; a model still ringing at the step limit counts for its TDR alone; the gated TDR keeps the box and drops the leads; a net is judged at its class's edge"""
+    """3D grids are compared on what is reported: six recorded regions whose grids agree are accepted, grids that straddle the limit are undecided; a model still ringing at the step limit counts for its TDR alone; the gated TDR keeps the box and drops the leads; a net is judged at its class's edge"""
     sys.path.insert(0, os.path.dirname(HERE))
     import numpy as np
     from openpcbsi import region3d as r3, tdr as T
-    # the in-box excursions against 2D of each grid, from the revision D run (em/openpcbsi_FS_convergence_recommendations.md)
+    # the in-box excursions against 2D of each grid, recorded from a run of six regions
     good = {"via_FMC_GBTCLK0_M2C_P": ([-2.3, 3.4], [-2.2, 2.7]), "cap_C83": ([1.3, 3.7], [1.1, 3.0]), "cap_C85": ([-4.5, 2.4], [-4.4, 1.7]),
             "launch_J1": ([-6.8, 0.1], [-6.5, 0.2]), "split_LA25": ([2.2, 6.9], [1.3, 6.4]), "breakout_LA02": ([-21.7, 12.3], [-21.4, 13.7])}
     for name, (a, b) in good.items():
@@ -513,7 +513,7 @@ def t_em_grid_agreement():
     need(r["converged"] and r["agreed_on"] == "decision", f"grids far apart but both beyond the limit: {r}")
     r = r3.grid_agreement({"exc": None, "net": None, "s21": -0.192}, {"exc": None, "net": None, "s21": -0.166})
     need(r["converged"] and r["agreed_on"] == "transmission", f"a box too short for a TDR window, transmission agreeing: {r}")
-    # a model still ringing at the step limit: rev D REFCLK0 (-47.0 / -46.9 dB on its two grids) counts for the TDR
+    # a model still ringing at the step limit: a REFCLK0 region (-47.0 / -46.9 dB on its two grids) counts for the TDR
     # alone; one grid louder than RING_DB, grids far apart, or a single grid is refused; quiet runs pass untouched
     cut = lambda *t: [{"ended_by": "timesteps", "tail_db": v} for v in t]
     ring, why = r3.ringing(cut(-47.0, -46.9))
@@ -546,7 +546,7 @@ def t_em_grid_agreement():
     _, cfg, ctx = runmod.load(b, {"classes": {"lvds": {"patterns": ["LANE0_*"], "nyquist_ghz": 0.8}}})
     fn, rise, src = r3.net_rate(ctx, LANE)
     need(fn == 0.8e9 and abs(rise - 187.5) < 0.1 and "lvds" in src, f"link rate {fn}, {rise}, {src}")
-    return (f"six rev D regions accepted on their numbers, a straddle undecided; gated dip {zg.min():.1f} ohm (ungated "
+    return (f"six recorded regions accepted on their numbers, a straddle undecided; gated dip {zg.min():.1f} ohm (ungated "
             f"{zu.min():.1f}), at 190 ps {zg2.min():.1f}; LVDS class: {rise:.0f} ps edge")
 
 

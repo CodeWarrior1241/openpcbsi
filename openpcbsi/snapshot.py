@@ -21,7 +21,7 @@ import sys
 
 from . import padgeom
 
-SNAPSHOT_VERSION = 20  # 20: KiCad 6 and 7 references and values (fp_text); 19: a trailing line break adds no line; 18: multi-line text, top and bottom alignment; 17: text variables resolved; 16: text pen clamped to a quarter of its size; 15: justified text offset, chamfered round corners, via pads kept where a pad overlaps; 14: zones on mask and paste layers, paste shapes; 13: silkscreen (silk); 12: copper graphics and text (copper_gfx); no-net copper is copper
+SNAPSHOT_VERSION = 21  # 21: the net of a copper graphic shape (kicad-monkey keeps it as an unknown token); 20: KiCad 6 and 7 references and values (fp_text); 19: a trailing line break adds no line; 18: multi-line text, top and bottom alignment; 17: text variables resolved; 16: text pen clamped to a quarter of its size; 15: justified text offset, chamfered round corners, via pads kept where a pad overlaps; 14: zones on mask and paste layers, paste shapes; 13: silkscreen (silk); 12: copper graphics and text (copper_gfx); no-net copper is copper
                        # 11: coordinates kept to 1 nm (KiCad's unit), each standard pad's exact core and radius
                        #     (padgeom.core), each arc chord with its arc's centre and radius, padstacks per layer
                        # 10: footprint body outline (convex hull of its fabrication-layer shapes)
@@ -964,8 +964,15 @@ def cross_check(snap, cache_dir):
     from .parse import kicadfiles
     board = snap["board"]
     refilled = os.path.join(cache_dir, "refill", sha[:16], os.path.basename(board))
-    d = kicadfiles.cross_check(snap, refilled if os.path.exists(refilled) else board)
-    out = {"reader": "kicadfiles (KiCadFiles " + __import__("openpcbsi.parse", fromlist=["x"]).lock()["kicadfiles"]["version"] + ")",
+    reader = "kicadfiles (KiCadFiles " + __import__("openpcbsi.parse", fromlist=["x"]).lock()["kicadfiles"]["version"] + ")"
+    try:
+        d = kicadfiles.cross_check(snap, refilled if os.path.exists(refilled) else board)
+    except Exception as e:
+        # the second reader failing is not a finding about the board: the review goes on, read once, and says so
+        # (not cached: a fixed reader is tried again next time)
+        return {"reader": reader, "compared": {}, "counts": {}, "problems": [], "n_problems": 0,
+                "not_cross_checked": ["everything: the second reading failed"], "error": f"{type(e).__name__}: {e}"}
+    out = {"reader": reader,
            "compared": d["compared"], "counts": {k: list(v) for k, v in d["counts"].items()}, "problems": d["problems"][:50],
            "n_problems": len(d["problems"]), "not_cross_checked": d["not_cross_checked"]}
     tmp = f"{cp}.{os.getpid()}.tmp"

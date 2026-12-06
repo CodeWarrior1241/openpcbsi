@@ -842,24 +842,31 @@ def rule_thermal_vias(ctx):
     V = b.vias
     metrics, finds = {}, []
     parts = p["parts"] or [r for r, pads in b.pads_by_ref.items() if len(pads) >= 4]
+    area_of = lambda o: abs(sum(geom.ring_area(r) for poly in (o["poly"] or []) for r in poly))
     for ref in parts:
         best = None
-        for q in b.pads_by_ref.get(ref, []):
+        rpads = b.pads_by_ref.get(ref, [])
+        for q in rpads:
             if q["net"] not in cfg.reference_nets or not q["poly"] or q["kind"] != "smd":
                 continue
             rings = [ring for poly in q["poly"] for ring in poly]
             area = abs(sum(geom.ring_area(r) for r in rings))
-            if area < 1.0 and ref not in p["parts"]:
+            # an exposed pad: 1 mm2 or more; on a part named in the config, also a smaller pad that is at least twice
+            # every other pad of the part (a small QFN's). A part with neither has no exposed pad: nothing to judge.
+            if area < 1.0 and not (ref in p["parts"] and area >= 2.0 * max((area_of(o) for o in rpads if o["num"] != q["num"]), default=0.0)):
                 continue
             vk = b.vias_of(q["net"])
             n_in = int(geom.points_in_rings(V["x"][vk], V["y"][vk], rings).sum()) if len(vk) else 0
+            # a footprint may carry its thermal vias as plated through-hole pads of its own on the same net
+            th = [o for o in b.pads_by_ref.get(ref, []) if o is not q and o["kind"] == "pth" and o["net"] == q["net"]]
+            n_fp = int(geom.points_in_rings([o["x"] for o in th], [o["y"] for o in th], rings).sum()) if th else 0
             if best is None or area > best[1]:
-                best = (q, area, n_in)
+                best = (q, area, n_in + n_fp, n_fp)
         if best is None:
             continue
-        q, area, n_in = best
+        q, area, n_in, n_fp = best
         pw = therm.get(ref, {}).get("power_w")
-        metrics[ref] = {"pad": q["num"], "pad_area_mm2": round(area, 2), "vias_in_pad": n_in, "power_w": pw}
+        metrics[ref] = {"pad": q["num"], "pad_area_mm2": round(area, 2), "vias_in_pad": n_in, "footprint_vias": n_fp, "power_w": pw}
         if n_in <= 1:
             finds.append(finding("thermal_vias", "info",
                                  f"{ref} thermal pad {q['num']} ({area:.1f} mm2): {n_in} via(s)" + (f", {pw} W" if pw else ""),
@@ -948,6 +955,16 @@ def rule_stubs(ctx):
             for k in ks:
                 if T["layer"][k] == li and geom.point_seg_dist(x, y, T["x1"][k], T["y1"][k], T["x2"][k], T["y2"][k]) < T["w"][k] / 2 \
                         and min(math.hypot(T["x1"][k] - x, T["y1"][k] - y), math.hypot(T["x2"][k] - x, T["y2"][k] - y)) > 0.01:
+                    return True
+            # on a copper graphic shape of the same net (KiCad connects a track to a netted shape)
+            for gp in b.gfx_polys:
+                if gp["net_id"] == nid and gp["layer"] == li:
+                    rings = [ring for poly in gp["polys"] for ring in poly]
+                    if rings and geom.points_in_rings([x], [y], rings)[0]:
+                        return True
+            G = b.gfx
+            for k in np.flatnonzero((G["net"] == nid) & (G["layer"] == li)):
+                if geom.point_seg_dist(x, y, G["x1"][k], G["y1"][k], G["x2"][k], G["y2"][k]) <= G["w"][k] / 2 + hw:
                     return True
             # inside a zone of the same net on that layer
             r = b.raster(li)

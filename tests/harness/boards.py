@@ -674,6 +674,36 @@ def thermal_rail_board(out, name="thermal_rail", connect="thermal"):
     return b.save()
 
 
+def netted_shape_board(out, name="netted_shape"):
+    """A copper graphic polygon that carries a net, as KiCad 10 writes one: SIG1 runs on F.Cu from (5, 14) to
+    (35, 14) and its east end lands in a filled F.Cu polygon on SIG1. Known answer: the polygon is SIG1 copper,
+    and only the west end of the track dangles (KiCad connects the track to the netted polygon)."""
+    p = planeless(out, name)
+    s = open(p).read()
+    poly = ('\t(gr_poly\n\t\t(pts (xy 34 13) (xy 36 13) (xy 36 15) (xy 34 15))\n\t\t(stroke (width 0) (type solid))\n'
+            '\t\t(fill yes)\n\t\t(layer "F.Cu")\n\t\t(net "SIG1")\n\t\t(uuid "5e1f0000-0000-4000-8000-000000000001")\n\t)\n')
+    k = s.rindex("\t(embedded_fonts")
+    open(p, "w").write(s[:k] + poly + s[k:])
+    return p
+
+
+def footprint_thermal_vias_board(out, name="fp_thermal_vias"):
+    """U1 has a 3 x 3 mm SMD exposed pad (9) on GND and four plated through-hole pads, also numbered 9 and on GND,
+    inside it: the footprint's own thermal vias. No board via. Known answer: four vias in the pad."""
+    b = Board(_p(out, name), layers=4, size=(30, 20))
+    b.plane("In1.Cu", "GND")
+    pads = [{"num": 9, "net": "GND", "dx": 0, "dy": 0, "sx": 3.0, "sy": 3.0}]
+    pads += [{"num": 9, "net": "GND", "dx": dx, "dy": dy, "sx": 0.6, "kind": "pth", "drill": 0.3, "shape": "circle"}
+             for dx in (-0.75, 0.75) for dy in (-0.75, 0.75)]
+    pads += [{"num": k + 1, "net": "SIG%d" % k, "dx": -2.5, "dy": -1.5 + k, "sx": 0.6, "sy": 0.4} for k in range(4)]
+    b.footprint("U1", "PWR_IC", 15, 10, pads, courtyard=(-3.2, -2.2, 3.2, 2.2))
+    # U2: no exposed pad; its largest GND pad is a 0.2 x 0.6 mm pin beside 1.05 x 0.4 mm power pins
+    mux = [{"num": n, "net": net, "dx": dx, "dy": -0.7, "sx": 0.4, "sy": 1.05} for n, net, dx in ((1, "VOUT", 0.35), (2, "VIN", -0.35))]
+    mux += [{"num": n, "net": "GND", "dx": -1.0, "dy": dy, "sx": 0.6, "sy": 0.2} for n, dy in ((3, 0.0), (4, 0.5))]
+    b.footprint("U2", "MUX", 24, 10, mux, courtyard=(-1.6, -1.6, 1.6, 1.6))
+    return b.save()
+
+
 KICAD6_BOARD = """(kicad_pcb (version 20221018) (generator pcbnew)
   (general (thickness 1.6))
   (paper "A4")
@@ -760,7 +790,7 @@ def som_board(out, name="som"):
 
 
 def own_via_board(out, name="own_via"):
-    """T1/T2: LANE1 on F.Cu from x = 5 to its own via at (20, 10), then on B.Cu to x = 35, over GND planes on In1
+    """LANE1 on F.Cu from x = 5 to its own via at (20, 10), then on B.Cu to x = 35, over GND planes on In1
     and In2. Known answer: the own via's clearance hole is no fail; another net's via N1 at (19.35, 10.35) has a
     hole that merges with it and reaches under the centre line between x ~19.1 and the own hole (a fail);
     a slot across In1 at x = 10-10.5 (a fail); via N3 at (14, 10.75) whose hole reaches only the side margin
@@ -780,7 +810,7 @@ def own_via_board(out, name="own_via"):
 
 
 def connect_board(out, name="connect"):
-    """T5: +1V8 joins U3 (F.Cu) and U4 (B.Cu) only through its In2 plane, by two vias that end on F.Cu and B.Cu
+    """+1V8 joins U3 (F.Cu) and U4 (B.Cu) only through its In2 plane, by two vias that end on F.Cu and B.Cu
     (an inner plane reached by a via's barrel, not its end layers); OPEN's two pads are not joined at all.
     Known answer, as KiCad's DRC finds: OPEN is the only incomplete net."""
     b = Board(_p(out, name), layers=4, size=(40, 20))
@@ -797,7 +827,7 @@ def connect_board(out, name="connect"):
 
 
 def supply_gap_board(out, name="supply_gap"):
-    """T4: LANE1 changes from F.Cu (over GND on In1) to B.Cu (over the +3V3 plane on In2) through a via that sits in a
+    """LANE1 changes from F.Cu (over GND on In1) to B.Cu (over the +3V3 plane on In2) through a via that sits in a
     3 x 3 mm gap of the +3V3 fill (no copper within 0.5 mm of it); a GND via 0.6 mm away joins In1. Known answer: In2
     is a supply layer (its only zone is +3V3), so the return via needs to join In1 only: no return_via fail."""
     b = Board(_p(out, name), layers=4, size=(40, 20))
@@ -814,7 +844,7 @@ def supply_gap_board(out, name="supply_gap"):
 
 
 def stitched_supply_board(out, name="stitched_supply"):
-    """T7: six layers, In2 a signal layer between In1 (GND plane) and In3 (+3V3 plane), In4 GND; 96 GND stitching vias
+    """Six layers, In2 a signal layer between In1 (GND plane) and In3 (+3V3 plane), In4 GND; 96 GND stitching vias
     whose pads on In3 make more than 2 % of In3 ground copper. Known answer: In3 has no ground zone, so In2's
     reference is In1 alone (by zone fills, not by via pads)."""
     b = Board(_p(out, name), layers=6, size=(40, 20))
@@ -829,7 +859,7 @@ def stitched_supply_board(out, name="stitched_supply"):
 
 
 def two_class_board(out, name="two_class"):
-    """T8: three pairs on F.Cu at w 0.12 / gap 0.15 over GND: LANE0_TX (class HS, 20 mm), USB1_D (class U, 5 mm), and
+    """Three pairs on F.Cu at w 0.12 / gap 0.15 over GND: LANE0_TX (class HS, 20 mm), USB1_D (class U, 5 mm), and
     USB0_D (class U) with only 0.6 mm in that geometry and 10 mm at w 0.2. Known answer: the 0.12 / 0.15 geometry is
     judged for HS on LANE0_TX and for U on USB1_D only (USB0_D's 0.6 mm is below 1 mm of its own)."""
     b = Board(_p(out, name), layers=4, size=(40, 30))

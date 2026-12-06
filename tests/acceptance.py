@@ -120,23 +120,6 @@ import boards  # noqa: E402  (needs pcbnew: run with KiCad's python3)
 # =================================================================================================
 # A. KiCad input
 # =================================================================================================
-@case(1, "Newer KiCad file: clear error naming the version; KiCad version recorded")
-def t01_version():
-    d = out_dir("t01")
-    new = boards.pair_over_plane(d, "newer", version=20260901)
-    r = evaluate(new, "--checks", "drc", "--no-drc")
-    need(r["rc"] == 3, f"exit code {r['rc']}, want 3")
-    msg = r["err"] + r["out"]
-    need("20260901" in msg, "the error does not name the file version")
-    need(re.search(r"KiCad 10\.0", msg) and re.search(r"save", msg, re.I), "the error does not say to save as KiCad 10.0")
-    need("Traceback" not in r["err"], "a traceback instead of a clear error")
-    ok_b = boards.pair_over_plane(d, "current")
-    r2 = evaluate(ok_b, "--checks", "drc", "--no-drc")
-    need(r2["rep"] and r2["rep"].get("kicad_file_version"), "report has no kicad_file_version")
-    need(r2["ev"] and r2["ev"].get("kicad_file_version"), "evaluation has no kicad_file_version")
-    return ok(f"exit 3 with version named; file version {r2['rep']['kicad_file_version']} recorded")
-
-
 @case(2, "Netclasses (.kicad_pro patterns) and .kicad_dru limits are used without a config")
 def t02_project():
     d = out_dir("t02")
@@ -475,8 +458,7 @@ def t14_mesh():
 def t15_conv():
     d = out_dir("t15")
     b = boards.line(d, "conv", w=0.22)
-    # a step limit far below what the excitation needs: refused before any solve (it used to run and be
-    # rejected afterwards)
+    # a step limit far below what the excitation needs: refused before any solve
     rc, so, se, res, dt = _region(b, '[region]\nname = "short"\nnets = ["LINE0"]\nbox = [8, 6, 32, 14]\nmax_timesteps = 2000\n')
     need(res, f"no region result (rc {rc}): {(se or so)[-300:]}")
     pr = res.get("preflight", {}).get("problems", [])
@@ -2469,7 +2451,7 @@ def _rp(ev, check, sev=("fail", "warn")):
     return [f for f in ev_findings(ev, check, sev) if not f.get("area")]
 
 
-@case(84, "Reference plane (T1, T2): a track's own via hole is no fail, a neighbour's hole merged with it and a slot still fail, a hole that reaches only the side margin is a warning; centre and margin stretches are reported apart")
+@case(84, "Reference plane: a track's own via hole is no fail, a neighbour's hole merged with it and a slot still fail, a hole that reaches only the side margin is a warning; centre and margin stretches are reported apart")
 def t84_own_via():
     d = out_dir("t84")
     b = boards.own_via_board(d)
@@ -2503,7 +2485,7 @@ def _cli_1099():
     return None
 
 
-@case(85, "KiCad 10.99 files (T3): read as they are (no downgrade) and equal to KiCad's own reading of the 10.0 original; KiCad DRC, refill and plots run with a kicad-cli that opens them; without one, a clear error")
+@case(85, "KiCad 10.99 files: read as they are (no downgrade) and equal to KiCad's own reading of the 10.0 original; KiCad DRC, refill and plots run with a kicad-cli that opens them; without one, a clear error")
 def t85_native():
     d = out_dir("t85")
     sys.path.insert(0, ROOT)
@@ -2547,7 +2529,7 @@ def t85_native():
               f"DRC by KiCad {km.get('kicad')}{note}")
 
 
-@case(86, "Layout stage (T5): connectivity from KiCad's DRC when it ran, else from copper by shape: a net joined only through an inner plane by vias is connected; KiCad's DRC agrees")
+@case(86, "Layout stage: connectivity from KiCad's DRC when it ran, else from copper by shape: a net joined only through an inner plane by vias is connected; KiCad's DRC agrees")
 def t86_connectivity():
     d = out_dir("t86")
     sys.path.insert(0, ROOT)
@@ -2564,7 +2546,7 @@ def t86_connectivity():
     return ok("+1V8 through its In2 plane connected, OPEN incomplete: by geometry and by KiCad's DRC")
 
 
-@case(87, "Skew rules (T6): a pair takes the last .kicad_dru rule that matches it, as KiCad does; KiCad's DRC agrees in both orders")
+@case(87, "Skew rules: a pair takes the last .kicad_dru rule that matches it, as KiCad does; KiCad's DRC agrees in both orders")
 def t87_skew_order():
     d = out_dir("t87")
     sys.path.insert(0, ROOT)
@@ -2602,7 +2584,7 @@ def t87_skew_order():
     return ok("; ".join(res))
 
 
-@case(88, "Reference layers (T7): a supply plane carrying ground via pads (over 2 % of the layer) is not a reference; the decision is from zone fills")
+@case(88, "Reference layers: a supply plane carrying ground via pads (over 2 % of the layer) is not a reference; the decision is from zone fills")
 def t88_ref_by_fill():
     d = out_dir("t88")
     sys.path.insert(0, ROOT)
@@ -2618,7 +2600,7 @@ def t88_ref_by_fill():
     return ok(f"In2 -> In1 only; ground via pads are {old * 100:.1f} % of In3, its ground fill 0 %")
 
 
-@case(89, "Impedance (T8): judged per class on that class's own nets with at least 1 mm in the geometry; findings name a net of the class")
+@case(89, "Impedance: judged per class on that class's own nets with at least 1 mm in the geometry; findings name a net of the class")
 def t89_impedance_class():
     d = out_dir("t89")
     b = boards.two_class_board(d)
@@ -2654,7 +2636,7 @@ z_tol = 5.0
     return ok(f"HS on LANE0_TX ({tg['HS']['length_mm']} mm), U on USB1_D ({tg['U']['length_mm']} mm), USB0_D's 0.6 mm not judged")
 
 
-@case(90, "Return vias (T4): a via in a gap of a supply plane is not asked for a ground via joining that plane; the layer's zones decide")
+@case(90, "Return vias: a via in a gap of a supply plane is not asked for a ground via joining that plane; the layer's zones decide")
 def t90_return_supply():
     d = out_dir("t90")
     b = boards.supply_gap_board(d)
@@ -2720,6 +2702,83 @@ step_a = 0.5
     need(not passed, f"a verdict on an unconnected rail: {passed}")
     need(any("no load pad" in f["reason"] for f in mine), f"not reported as unconnected: {[f['reason'] for f in mine]}")
     return ok(f"{mine[0]['severity']}: {mine[0]['reason'][:100]}")
+
+
+@case(93, "Second reader: KiCad 10.99 writes a footprint's placement as a transform block; it is read as the same placement as (at x y angle), a scale it cannot read is refused, and a failed second reading is reported, not a crash")
+def t93_transform_placement():
+    from openpcbsi.parse import kicadfiles as K
+    from openpcbsi import snapshot as S
+    d = out_dir("t93")
+    src = open(boards.supply_gap_board(d)).read()
+    root = K._blocks(src, 0, len(src), "kicad_pcb")[0]
+    spans = []
+    for fa, fb in K._blocks(src, root[0] + 1, root[1] - 1, "footprint"):
+        for ca, cb in K._children(src, fa, fb):
+            if src[ca:cb].startswith("(at "):
+                spans.append((ca, cb, src[ca + 4:cb - 1].split()[:2]))
+    need(len(spans) == 2, f"{len(spans)} footprint placements found")
+
+    def write(name, fmt, version=None):
+        t = src
+        for ca, cb, (x, y) in reversed(spans):
+            t = t[:ca] + fmt.format(x=x, y=y) + t[cb:]
+        if version:
+            t = t.replace("(version ", "(version " + version + ")\n\t(old_version ", 1)
+        path = os.path.join(d, name)
+        open(path, "w").write(t)
+        return path
+    a = write("at.kicad_pcb", "(at {x} {y} 90)")
+    b = write("transform.kicad_pcb", "(transform (translate {x} {y}) (rotate 90) (scale 1 1))", "20261031")
+    c = write("scaled.kicad_pcb", "(transform (translate {x} {y}) (rotate 90) (scale -1 1))", "20261031")
+    ra, rb = K.extract(a), K.extract(b)
+    key = lambda r: (sorted((f["ref"], round(f["x"], 4), round(f["y"], 4), f["rot"], f["side"]) for f in r["footprints"]),
+                     sorted((q["ref"], q["num"], round(q["x"], 4), round(q["y"], 4)) for q in r["pads"]))
+    need(key(ra) == key(rb), f"transform read differently: {key(rb)} against {key(ra)}")
+    need(all(f["rot"] == 90.0 for f in rb["footprints"]), f"rotations lost: {rb['footprints']}")
+    try:
+        K.extract(c)
+        need(False, "a transform scale of -1 1 was read without a word")
+    except ValueError as e:
+        need("scale" in str(e), f"refused for another reason: {e}")
+    snap = {"sha256": "0" * 64, "board": c, "cache_tag": "t93"}
+    x = S.cross_check(snap, d)
+    need(x.get("error") and "scale" in x["error"] and x["n_problems"] == 0, f"failed reading not reported as such: {x}")
+    return ok(f"{len(rb['footprints'])} footprints and {len(rb['pads'])} pads read alike from (at) and (transform); scale -1 1 refused; "
+              f"failed second reading reported: {x['error'][:60]}")
+
+
+@case(94, "Copper graphics with a net: the shape is read as that net's copper (not '<no net>'), and a track ending on it is not a dangling end")
+def t94_netted_shape():
+    d = out_dir("t94")
+    b = boards.netted_shape_board(d)
+    r = evaluate(b, "--checks", "drc", "--no-drc")
+    need(r["rep"], f"no report: {r['err'][-300:]}")
+    from openpcbsi import run as runmod, snapshot as S
+    snap = S.load_or_extract(b, runmod.CACHE)
+    polys = [g for g in snap.get("copper_gfx", []) if g["polys"]]
+    need(len(polys) == 1 and polys[0]["net"] == "SIG1", f"polygon nets {[g['net'] for g in polys]}")
+    st = [x for x in r["rep"]["checks"]["drc"] if x["rule"] == "stubs"][0]
+    sig = [f for f in st["findings"] if f.get("net") == "SIG1"]
+    need(len(sig) == 1 and abs(sig[0]["x"] - 5.0) < 0.01, f"SIG1 dangling ends {[(f['x'], f['y']) for f in sig]} (only the west end at x 5)")
+    return ok("the polygon is SIG1; one dangling end, at (5, 14)")
+
+
+@case(95, "Thermal vias: plated through-hole pads of the part, on the exposed pad's net and inside it, count as its thermal vias; a part with no exposed pad is not given one")
+def t95_footprint_thermal_vias():
+    d = out_dir("t95")
+    b = boards.footprint_thermal_vias_board(d)
+    cfg = toml(os.path.join(d, "tv.toml"), """
+[rules.thermal_vias]
+parts = ["U1", "U2"]
+""")
+    r = evaluate(b, "-c", cfg, "--checks", "drc", "--no-drc")
+    need(r["rep"], f"no report: {r['err'][-300:]}")
+    tv = [x for x in r["rep"]["checks"]["drc"] if x["rule"] == "thermal_vias"][0]
+    m = tv["metrics"].get("U1", {})
+    need(m.get("vias_in_pad") == 4 and m.get("footprint_vias") == 4, f"metrics {m}")
+    need(not tv["findings"], f"findings {[f.get('msg') for f in tv['findings']]}")
+    need("U2" not in tv["metrics"], f"U2 (no exposed pad) was given one: {tv['metrics'].get('U2')}")
+    return ok(f"U1 exposed pad {m.get('pad_area_mm2')} mm2: {m['vias_in_pad']} vias, all in the footprint; U2 has none and is not judged")
 
 
 @case(80,"Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)

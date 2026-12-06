@@ -2705,7 +2705,10 @@ def run(board, cfg_path=None, fab=None, checks=None, out_dir=None, waivers=None,
     if cross and b.snap.get("reader") == "kicad-monkey":
         from . import snapshot as snap_mod
         xchk = snap_mod.cross_check(b.snap, runmod.CACHE)
-        log(f"cross-check ({xchk['reader']}): {sum(xchk['compared'].values())} items compared, {xchk['n_problems']} differences")
+        if xchk.get("error"):
+            log(f"cross-check ({xchk['reader']}) could not run: {xchk['error']}; the board is read once")
+        else:
+            log(f"cross-check ({xchk['reader']}): {sum(xchk['compared'].values())} items compared, {xchk['n_problems']} differences")
     want = list(GROUPS) if not checks else [c.strip().lower() for c in checks]
     unknown = [c for c in want if c not in GROUPS]
     if unknown:
@@ -2960,7 +2963,8 @@ def write_html(ev, path):
     rd = ev.get("reader") or {}
     xc = rd.get("cross_check")
     H.append(f"<p class=mut>Board read by {e(str(rd.get('kicad') or rd.get('primary')))}"
-             + (f"; read again by {e(xc['reader'])}: {sum(xc['compared'].values())} items compared, "
+             + (f"; the second reading ({e(xc['reader'])}) could not run: {e(xc['error'])}" if xc and xc.get("error") else
+                f"; read again by {e(xc['reader'])}: {sum(xc['compared'].values())} items compared, "
                 f"{'no difference' if not xc['n_problems'] else str(xc['n_problems']) + ' differences (the review cannot rely on its input)'}; "
                 f"not cross-checked: {e(', '.join(xc['not_cross_checked']))}" if xc else "; not read a second time") + "</p>")
     H.append("<p>This is a review of the layout against published limits, not a sign-off. The <b>rules</b> judge drawn geometry against a "

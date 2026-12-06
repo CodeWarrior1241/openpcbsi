@@ -85,7 +85,7 @@ def _cross_check(board):
         return None
     x = snap_mod.cross_check(snap, runmod.CACHE)
     return {"reader": x["reader"], "compared": x["compared"], "differences": x["n_problems"],
-            "not_cross_checked": x["not_cross_checked"], "first": (x["problems"] or [None])[0]}
+            "not_cross_checked": x["not_cross_checked"], "first": (x["problems"] or [None])[0], "error": x.get("error")}
 
 
 def write(ev, out_dir, cfg_path=None, waivers=None, reviewer=None, sign_key=None, args=None):

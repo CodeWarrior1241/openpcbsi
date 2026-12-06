@@ -147,9 +147,21 @@ def _copper_gfx(pcb, copper, silk=False, tvars=None):
     from ..snapshot import _arc_circle, _arc_points, InputError
     out = []
 
+    nets_by_id = {getattr(n, "number", None): getattr(n, "name", "") for n in (getattr(pcb, "nets", None) or [])}
+
     def net_of(g):
         n = getattr(g, "net", None)
-        return (getattr(n, "name", n) or "") if n is not None else ""
+        if n is not None:
+            return getattr(n, "name", n) or ""
+        # kicad-monkey 2026.12.4 does not read a graphic shape's (net "name") (KiCad 10 copper shapes carry one):
+        # it is kept in the shape's unknown tokens; an older (net id) or (net id "name") is read the same way
+        for e in getattr(g, "_unknown_sexp", None) or []:
+            if isinstance(e, (list, tuple)) and len(e) > 1 and str(e[0]) == "net":
+                v = e[-1]
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    return nets_by_id.get(int(v), "") or ""
+                return str(v)
+        return ""
 
     def shape(g, layer, src, t):
         kind = type(g).__name__.lower()
