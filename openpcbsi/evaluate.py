@@ -39,6 +39,10 @@ RULE_FAMILY = {
     "return_proximity": ("RP", "RP (no plane)"), "breakout": ("SI", "breakout"),
     "unreferenced": ("G1", "G1"), "edge_distance": ("G1", "PC8"), "decap": ("G1", "PC11"),
     "thermal_vias": ("G1", "PC13"), "power_overlap": ("G1", "G1"), "stubs": ("G1", "G1"),
+    # layout quality (layout_quality.py): rankings unless [rules.layout.judge] gives a sourced limit
+    "decap_loop": ("PL", "LQ1"), "decap_wiring": ("PL", "LQ2"), "regulator_loop": ("PL", "LQ3"),
+    "switch_node": ("PL", "LQ4"), "crystal": ("PL", "LQ5"), "sensitive_node": ("PL", "LQ6"),
+    "ground_share": ("PL", "LQ7"), "layout_board": ("PL", "LQ8"),
     # manufacturing family (5.17): run by `openpcbsi dfm`, which keeps its own scorecard
     "rule_audit": ("MF", "MF19"),
     "output_match": ("MF", "MF20"),
@@ -102,6 +106,10 @@ HINTS = {   # #31: a first fix for each geometric finding (advice, not a constra
     "parallel": "space the other net at least {limit} mm away, or shorten the parallel run",
     "edge_distance": "keep the track at least {limit} mm inside its reference copper and the board edge",
     "decap": "move the capacitor's via within {limit} mm of its pad",
+    "decap_loop": "place a capacitor beside the pin, its ground pad on a ground via or the IC's ground pin",
+    "decap_wiring": "join the capacitor to the pin by the shortest copper, not by way of a far via or a detour",
+    "regulator_loop": "put the input capacitor beside the regulator's supply and ground pins",
+    "crystal": "move the crystal next to the IC pins it drives",
     "via_stub": "back-drill the via, or change to the layer that uses the whole via length",
     "unreferenced": "route the segment over a plane, or add reference copper on the adjacent layer",
     "stubs": "remove the dangling end or complete the connection",
@@ -394,8 +402,10 @@ def collect(rep, cfg, checks):
     for rule in rep["checks"].get("drc", []):
         fam, req = RULE_FAMILY.get(rule["rule"], ("G1", rule.get("spec", "G1")))
         fs += from_rule_findings(rule["rule"], fam, req, rule.get("findings", []))
-        # a rule that found no item in scope checked nothing: never a pass (#5)
-        val[rule["rule"]] = "geometry" if (rule.get("metrics") or rule.get("findings")) else "nothing to check"
+        # a rule that found no item in scope checked nothing: never a pass (#5); a ranking without a limit
+        # (the layout-quality measures) is "not judged", never a pass
+        val[rule["rule"]] = (rule.get("validation") or "geometry") if (rule.get("metrics") or rule.get("findings")) \
+            else "nothing to check"
     for c in ("impedance", "crosstalk", "si", "vias", "timing", "thermal", "emc"):
         d = rep["checks"].get(c)
         if d is None:

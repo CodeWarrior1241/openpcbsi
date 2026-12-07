@@ -2579,30 +2579,35 @@ def judge_provenance(cfg, base):
     """`[dfm.judge]` gives a ranking a limit only with a source that can be checked: a table naming its
     kind (observed, assembler or standard) and what the kind requires. A free-text source is refused.
     The source is replaced by a description that findings carry as their basis."""
+    check_judge_source(cfg["dfm"]["judge"], "[dfm.judge]", base)
+
+
+def check_judge_source(j, where, base):
+    """The source check of judge_provenance for any `judge` table (`where` names it in the errors). Once checked,
+    `source` is the description and `source_table` the table as given; a table checked before is left as it is."""
     from .snapshot import InputError
-    j = cfg["dfm"]["judge"]
-    limits = [k for k in j if k != "source"]
-    if not limits:
+    limits = [k for k in j if k not in ("source", "source_table")]
+    if not limits or "source_table" in j:
         return
     src = j.get("source")
     if not isinstance(src, dict):
-        raise InputError("[dfm.judge] needs `source` as a table that can be checked, e.g. "
+        raise InputError(f"{where} needs `source` as a table that can be checked, e.g. "
                          "source = { kind = \"observed\", file = \"defects.toml\", sha256 = \"...\" } "
                          "(kinds: observed: file, sha256; assembler: document, date; standard: document); "
                          f"a free-text source ({src!r}) is not enough to give a ranking a limit")
     kind = src.get("kind")
     if kind not in JUDGE_KINDS:
-        raise InputError(f"[dfm.judge] source kind {kind!r}: one of {', '.join(JUDGE_KINDS)}")
+        raise InputError(f"{where} source kind {kind!r}: one of {', '.join(JUDGE_KINDS)}")
     miss = [k for k in JUDGE_KINDS[kind] if not src.get(k)]
     if miss:
-        raise InputError(f"[dfm.judge] source of kind {kind} needs {', '.join(miss)}")
+        raise InputError(f"{where} source of kind {kind} needs {', '.join(miss)}")
     if kind == "observed":
         path = src["file"] if os.path.isabs(src["file"]) else os.path.join(base, src["file"])
         if not os.path.exists(path):
-            raise InputError(f"[dfm.judge] source file {path} not found")
+            raise InputError(f"{where} source file {path} not found")
         h = hashlib.sha256(open(path, "rb").read()).hexdigest()
         if not h.startswith(str(src["sha256"]).lower()):
-            raise InputError(f"[dfm.judge] source file {path} does not match the SHA-256 given (it is {h[:16]}...)")
+            raise InputError(f"{where} source file {path} does not match the SHA-256 given (it is {h[:16]}...)")
         desc = f"observed defects, {os.path.basename(path)} (sha256 {h[:12]})"
     elif kind == "assembler":
         desc = f"assembler: {src['document']}, {src['date']}"

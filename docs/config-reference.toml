@@ -82,6 +82,16 @@ load_mm = 15.0
 classes = ["GT", "LVDS"]
 [rules.thermal_vias]
 parts = ["U10"]
+[rules.layout]                  # layout-quality rankings (LQ1-LQ8); RealPCB's reference figures list items at info
+decap_near_mm = 10.0            # an IC supply pin's capacitor within this loop
+hot_loop_mm = 15.0              # a switching converter's input loop
+regulator_near_mm = 20.0        # a linear regulator's capacitor loop
+crystal_mm = 15.0               # crystal to the IC pin it drives
+wired_factor = 2.0              # wired directly: copper way at most this x the straight loop,
+wired_extra_mm = 5.0            # or at most this much longer
+[rules.layout.judge]            # limits that judge (warn); only with a source that can be checked
+# crystal_mm = 15.0
+# source = { kind = "standard", document = "..." }
 
 # ---- 2D cross-sections -------------------------------------------------------------------------
 [xsec]

@@ -2781,6 +2781,214 @@ parts = ["U1", "U2"]
     return ok(f"U1 exposed pad {m.get('pad_area_mm2')} mm2: {m['vias_in_pad']} vias, all in the footprint; U2 has none and is not judged")
 
 
+LQ_RULES = ("decap_loop", "decap_wiring", "regulator_loop", "switch_node", "crystal", "sensitive_node", "ground_share")
+
+
+def _lq(rep):
+    return {x["rule"]: x for x in (rep or {}).get("checks", {}).get("drc", []) if str(x.get("spec", "")).startswith("LQ")}
+
+
+def _near(a, b, tol):
+    return a is not None and abs(a - b) <= tol
+
+
+@case(96, "Layout quality: what each net is for, read from the netlist; decoupling loop and wiring, regulator loops, switch-node copper, crystal distance, sensitive nodes and ground share measured as rankings (not judged), or judged against a sourced limit")
+def t96_layout_quality():
+    d = out_dir("t96")
+    res, paths = {}, {}
+    for v in ("ref", "worse"):
+        b = boards.layout_quality_board(d, "lq_" + v, v)
+        paths[v] = b
+        exp = json.load(open(b + ".expected.json"))
+        r = evaluate(b, "--checks", "drc", "--no-drc")
+        need(r["rep"], f"{v}: no report: {r['err'][-300:]}")
+        lq = _lq(r["rep"])
+        need(set(LQ_RULES) | {"layout_board"} <= set(lq), f"{v}: layout-quality results {sorted(lq)}")
+        roles = lq["layout_board"]["summary"]["roles"]
+        need({"+3V3", "+5V"} <= set(roles["rails"]) and "L1:SW" in roles["switch_nodes"]
+             and {"XI", "XO"} <= set(roles["sensitive"]), f"{v}: roles {roles}")
+        m = lq["decap_loop"]["metrics"]
+        u1 = m.get("U1 +3V3", {})
+        need(u1.get("pins") == 2, f"{v}: U1's enable pin (pin type input) was taken as a supply pin: {u1}")
+        need(_near(u1.get("loop_mm"), exp["decap_U1"], 0.05), f"{v}: U1 +3V3 loop {u1.get('loop_mm')}, expected {exp['decap_U1']:.2f}")
+        need(_near(m.get("U3 VIN", {}).get("loop_mm"), exp["decap_U3_VIN"], 0.05), f"{v}: U3 VIN {m.get('U3 VIN')}")
+        w = lq["decap_wiring"]["metrics"].get("U1 +3V3", {})
+        if exp["c2_wired"]:
+            need(w.get("indirect") == 0, f"{v}: wiring {w}")
+        else:
+            need(w.get("indirect") == 1 and [x["pin"] for x in w["not_direct"]] == ["8"], f"{v}: C2's 18.5 mm detour not found: {w}")
+        rl = lq["regulator_loop"]["metrics"].get("L1 SW", {})
+        need(rl.get("kind") == "switching" and _near(rl.get("loop_mm"), exp["hot_loop"], 0.05),
+             f"{v}: input loop {rl}, expected {exp['hot_loop']:.2f}")
+        sw = lq["switch_node"]["metrics"].get("L1 SW", {})
+        need(_near(sw.get("area_mm2"), exp["switch_area"], 0.3), f"{v}: switch node {sw}, expected {exp['switch_area']:.2f} mm2")
+        cr = lq["crystal"]["metrics"]
+        need(all(_near(cr.get(f"Y1 {n}", {}).get("to_ic_mm"), exp["crystal"], 0.05) for n in ("XI", "XO")),
+             f"{v}: crystal {cr}, expected {exp['crystal']:.2f}")
+        sn = lq["sensitive_node"]["metrics"]
+        need(_near(sn.get("XI", {}).get("length_mm"), exp["xi_length"], 0.1) and 0.7 <= sn["XI"]["coupled_mm2"] <= 1.1
+             and sn.get("XO", {}).get("coupled_mm2") == 0, f"{v}: sensitive nodes {sn}")
+        gs = lq["ground_share"]["summary"].get("share")
+        need(_near(gs, exp["ground_share"], 0.01), f"{v}: ground share {gs}, expected {exp['ground_share']:.3f}")
+        st = {c["check"]: c["status"] for c in r["ev"]["checks"]}
+        need(all(st.get(k) == "not judged" for k in LQ_RULES), f"{v}: a ranking was judged: {[(k, st.get(k)) for k in LQ_RULES]}")
+        need(not [f for x in lq.values() for f in x["findings"] if f["severity"] != "info"],
+             f"{v}: a ranking gave a finding above info")
+        res[v] = lq
+    found = lambda v: {(f["rule"], f.get("part")) for x in res[v].values() for f in x["findings"]}
+    need(found("ref") == {("decap_wiring", "U1")}, f"ref: findings {found('ref')} (only C2's detour expected)")
+    need({("crystal", "Y1"), ("decap_loop", "U1")} <= found("worse"), f"worse: findings {found('worse')}")
+    # a sourced limit makes the crystal a judged check; the other measures stay rankings
+    cfg = toml(os.path.join(d, "judge.toml"), """
+[rules.layout.judge]
+crystal_mm = 15.0
+source = { kind = "standard", document = "acceptance test limit" }
+""")
+    r = evaluate(paths["worse"], "-c", cfg, "--checks", "drc", "--no-drc")
+    st = {c["check"]: c["status"] for c in (r["ev"] or {}).get("checks", [])}
+    need(st.get("crystal") == "warn" and st.get("decap_loop") == "not judged", f"judged: statuses {st}")
+    # a free-text source is refused
+    cfg = toml(os.path.join(d, "free.toml"), '[rules.layout.judge]\ncrystal_mm = 15.0\nsource = "a forum post"\n')
+    r = evaluate(paths["worse"], "-c", cfg, "--checks", "drc", "--no-drc")
+    need(r["rc"] == 3 and "[rules.layout.judge]" in r["err"], f"free-text source: rc {r['rc']}, {r['err'][-300:]}")
+    w = res["worse"]
+    return ok(f"ref and worse layouts: every figure as constructed (U1 loop {res['ref']['decap_loop']['metrics']['U1 +3V3']['loop_mm']} / "
+              f"{w['decap_loop']['metrics']['U1 +3V3']['loop_mm']} mm, crystal {w['crystal']['metrics']['Y1 XI']['to_ic_mm']} mm, "
+              f"ground share {w['ground_share']['summary']['share']}); rankings not judged; a sourced limit judges; free text refused")
+
+
+@case(97, "Layout score: a layout scored against a reference layout of the same design (RealPCB's reward): the reference scores 1.0 against itself, a worse placement below it and the reverse above it, an unfinished layout below 0.5")
+def t97_layout_score():
+    d = out_dir("t97")
+    ref, worse, unf = (boards.layout_quality_board(d, "lq_" + v, v) for v in ("ref", "worse", "unfinished"))
+    cfg = toml(os.path.join(d, "lq.toml"), '[board]\nreference_nets = ["GND"]\n')
+
+    def score(a, b):
+        rc, so, se, dt = run(["compare", a, b, "-c", cfg, "--checks", "drc"])
+        m = re.search(r"compare: (.*)/compare\.html", so)
+        need(m, f"compare did not finish: {se[-400:]}")
+        return json.load(open(os.path.join(m.group(1), "compare.json")))["layout_score"]
+    same = score(ref, ref)
+    need(same.get("finished") and same.get("score") == 1.0, f"the reference against itself: {same}")
+    s = score(ref, worse)
+    dec = math.sqrt(max(1 / 3, (2.5 + 0.5) / (12.5 + 0.5)) * 1.0)       # U1 +3V3 clipped; U3 VIN unchanged
+    sens = (20 + 10) / (44 + 10)                                         # XI + XO: 20 mm against 44 mm
+    need(s.get("finished") and s["score"] < 1.0, f"worse against ref: {s}")
+    need(_near(s["ratios"].get("decoupling_loop"), dec, 0.02), f"decoupling ratio {s['ratios'].get('decoupling_loop')}, expected {dec:.3f}")
+    need(_near(s["ratios"].get("sensitive_length"), sens, 0.02), f"sensitive-length ratio {s['ratios'].get('sensitive_length')}, expected {sens:.3f}")
+    back = score(worse, ref)
+    need(back.get("finished") and back["score"] > 1.0, f"ref against worse: {back}")
+    u = score(ref, unf)
+    need(u.get("finished") is False and u["score"] < 0.5, f"unfinished against ref: {u}")
+    return ok(f"itself 1.0; worse {s['score']} (decoupling {s['ratios']['decoupling_loop']}, sensitive length "
+              f"{s['ratios']['sensitive_length']}); the reverse {back['score']}; unfinished {u['score']}")
+
+
+# RealPCB's public boards (github.com/esunalabs/realpcb, Apache-2.0 grader; each board under its upstream licence).
+# Only the production layout and the grader's recorded figures of each task are fetched, at the pinned commit, into
+# the cache (never into the repository: the tasks carry a canary asking that they stay out of training corpora).
+REALPCB = {"repo": "esunalabs/realpcb", "commit": "2202761f10238668867df3c748a1426a998c0e15",
+           "tasks": ["130d4c4d250f", "1e999fc2fce0", "1eb812898493", "52315fc619a8", "541775ed7a30", "5ff21a6cd158",
+                     "6b4cc11f313f", "6d4083b87a2e", "6fd61f8cabc1", "7d4140e41896", "8fca292701a9", "9353f31df915",
+                     "9642ec5734b3", "a59cd79cee45", "a90a32fffb10", "ae69ca0a6455", "b14d297f97c9", "b89918602c84",
+                     "c5ed705deccd", "fc658aa29823"]}
+
+
+# Agreement asked of each figure. Loops and distances: RealPCB's two decimals. Switch-node area: raster against
+# exact polygons (5 %: a raster cell of 0.05 mm along a thin node's edge). Ground share: openpcbsi counts dead-end stubs, which RealPCB leaves out. Sensitive-node length:
+# RealPCB takes half the outline of the merged tracks (their widths included), openpcbsi the centre lines.
+TOL_LOOP = lambda a: 0.02
+TOL_AREA = lambda a: max(0.3, 0.05 * a)
+TOL_SHARE = lambda a: 0.06
+
+
+def _realpcb_fetch(task):
+    import urllib.request
+    d = os.path.join(ROOT, "cache", "realpcb", REALPCB["commit"][:12], "pcb-" + task)
+    os.makedirs(d, exist_ok=True)
+    out = {}
+    for rel in ("solution/design.kicad_pcb", "tests/task.json"):
+        dst = os.path.join(d, os.path.basename(rel))
+        if not os.path.exists(dst):
+            url = f"https://raw.githubusercontent.com/{REALPCB['repo']}/{REALPCB['commit']}/tasks/pcb-{task}/{rel}"
+            req = urllib.request.Request(url, headers={"User-Agent": "openpcbsi-tests"})
+            with urllib.request.urlopen(req, timeout=600) as r, open(dst + ".part", "wb") as f:
+                shutil.copyfileobj(r, f)
+            os.replace(dst + ".part", dst)
+        out[rel] = dst
+    return out["solution/design.kicad_pcb"], json.load(open(out["tests/task.json"]))["human"]
+
+
+@case(98, "Layout quality against RealPCB's grader: on RealPCB's 20 public boards, the measures taken in RealPCB's reading (pin types not used, a ground entry by its centre, unfitted parts counted) equal the figures the grader recorded for each production layout", slow=True)
+def t98_realpcb_oracle():
+    sys.path.insert(0, ROOT)
+    from openpcbsi import layout_quality as LQ
+    from openpcbsi import run as R
+    LQ.RELIEF_ENTRIES, LQ.PINTYPE_FILTER, LQ.FITTED_ONLY = False, False, False
+    from collections import Counter
+    bad, tot = [], Counter()
+    try:
+        for task in REALPCB["tasks"]:
+            try:
+                board, H = _realpcb_fetch(task)
+            except Exception as e:
+                return blocked(f"RealPCB board pcb-{task} could not be fetched: {e}")
+            b, cfg, ctx = R.load(board)
+            res = {x["rule"]: x for x in LQ.run(ctx, log=lambda *a: None)}
+            m = {k: res[k]["metrics"] for k in res}
+            rows = [("decoupling", {f"{w['ic']} {w['net']}": w["loop_mm"] for w in H.get("decoupling_worst") or []},
+                     {k: v["loop_mm"] for k, v in m["decap_loop"].items()}, TOL_LOOP),
+                    ("regulator", {f"{w['regulator']} {w['net']}": w["loop_mm"] for w in H.get("regulator_caps") or []},
+                     {k: v["loop_mm"] for k, v in m["regulator_loop"].items() if v["kind"] == "linear"}, TOL_LOOP),
+                    ("converter", {f"{w['inductor']} {w['net']}": w["loop_mm"] for w in H.get("hot_loops") or []},
+                     {k: v["loop_mm"] for k, v in m["regulator_loop"].items() if v["kind"] == "switching"}, TOL_LOOP),
+                    ("switch node", {f"{w['inductor']} {w['net']}": w["area_mm2"] for w in H.get("switch_nodes") or []},
+                     {k: v["area_mm2"] for k, v in m["switch_node"].items()}, TOL_AREA),
+                    ("crystal", {f"{w['crystal']} {w['net']}": w["to_ic_mm"] for w in H.get("crystals") or []},
+                     {k: v["to_ic_mm"] for k, v in m["crystal"].items()}, TOL_LOOP)]
+            for name, theirs, ours, tol in rows:
+                for k, a in theirs.items():
+                    tot[name] += 1
+                    o = ours.get(k)
+                    if o is None or abs(o - a) > tol(a):
+                        bad.append(f"pcb-{task} {name} {k}: grader {a}, openpcbsi {o}")
+            bd = m["layout_board"]["board"]
+            for name, a, o, tol in (("ground share", H.get("ground_reference_share"), res["ground_share"]["summary"].get("share"), TOL_SHARE),
+                                    # RealPCB counts a via on no net as a signal via; openpcbsi lists those apart
+                                    ("signal vias", H.get("signal_vias"), bd["signal_vias"] + bd["vias_no_net"], lambda a: 0),
+                                    ("sensitive length", H.get("sensitive_length_mm"), res["sensitive_node"]["summary"].get("length_mm"),
+                                     lambda a: max(1.0, 0.08 * a)),
+                                    ("sensitive coupling", H.get("sensitive_coupled_mm2"), res["sensitive_node"]["summary"].get("coupled_mm2"),
+                                     lambda a: max(0.1, 0.1 * a)),
+                                    ("parts per side", H.get("top_side_parts"), bd["top_parts"], lambda a: 0)):
+                if a is None:
+                    continue
+                tot[name] += 1
+                if o is None or abs(o - a) > tol(a):
+                    bad.append(f"pcb-{task} {name}: grader {a}, openpcbsi {o}")
+    finally:
+        LQ.RELIEF_ENTRIES, LQ.PINTYPE_FILTER, LQ.FITTED_ONLY = True, True, True
+    need(not bad, f"{len(bad)} of {sum(tot.values())} figures differ: " + "; ".join(bad[:12]))
+    return ok(f"20 boards: {', '.join(f'{n} {k}' for k, n in tot.items())} figures equal the grader's")
+
+
+@case(99, "Stackup: a dielectric thickness that KiCad has locked (\"(thickness 0.2104 locked)\") is read as its number")
+def t99_locked_thickness():
+    d = out_dir("t99")
+    b = boards.pair_over_plane(d, "locked")
+    txt = open(b).read()
+    n = len(re.findall(r"\(thickness 1\.13\)", txt))
+    need(n == 1, f"the fixture's 1.13 mm core is written {n} times")
+    open(b, "w").write(txt.replace("(thickness 1.13)", "(thickness 1.13 locked)"))
+    sys.path.insert(0, ROOT)
+    from openpcbsi import snapshot
+    core = [x for x in snapshot.parse_stackup(open(b).read()) if x.get("type") == "core"]
+    need(len(core) == 1 and core[0]["thickness"] == 1.13, f"core read as {core}")
+    r = check(b, "drc", "--rules", "stubs")
+    need(r["rc"] == 0 and r["rep"], f"the board was not read: {r['err'][-300:]}")
+    return ok("a locked 1.13 mm core read as 1.13 mm; the board is checked")
+
+
 @case(80,"Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)
 def t80_built_boards():
     sys.path.insert(0, os.path.join(ROOT, "tests", "harness"))

@@ -9,6 +9,7 @@ import json
 import math
 import os
 
+from . import layout_quality
 from . import report as rep
 from .run import DETECTED, RUNS, _jd, run_checks
 
@@ -142,6 +143,7 @@ def run_compare(board_a, board_b, cfg_path, cfg_b=None, checks=None, label=None,
                                "better": sum(r["verdict"] == "better" for r in rows),
                                "worse": sum(r["verdict"] == "worse" for r in rows),
                                "changed": sum(r["verdict"] == "changed" for r in rows), "rows": rows}
+    out["layout_score"] = layout_quality.score(ca, cb)
     label = label or f"compare_{os.path.basename(da)}_vs_{os.path.basename(db)}"
     od = os.path.join(RUNS, label)
     os.makedirs(od, exist_ok=True)
@@ -158,8 +160,35 @@ def run_compare(board_a, board_b, cfg_path, cfg_b=None, checks=None, label=None,
     log(f"  nets: {len(common)} common, {len(renamed)} renamed, {len(only_a)} only in A, {len(only_b)} only in B")
     for name, c in out["checks"].items():
         log(f"  {name:15s} errors+warnings A {c['findings_A']:4d}  B {c['findings_B']:4d}   metrics better {c['better']:4d}  worse {c['worse']:4d}  changed {c['changed']:4d}")
+    log_score(out["layout_score"], log)
     log(f"compare: {os.path.join(od, 'compare.html')}")
     return out, od
+
+
+def log_score(s, log=print):
+    if s.get("problem"):
+        log(f"  layout score: {s['problem']}")
+    elif not s["finished"]:
+        log(f"  layout score of B against A (A = 1.0): {s['score']} (B unfinished: progress {s['progress']})")
+    else:
+        log(f"  layout score of B against A (A = 1.0): {s['score']}  (electrical {s['electrical']}, hygiene {s['hygiene']}; "
+            + ", ".join(f"{k} {v}" for k, v in s["ratios"].items()) + ")")
+
+
+def score_html(s):
+    H = ["<h2>Layout score of B against A</h2>"]
+    if s.get("problem"):
+        return H[0] + f"<p>{html.escape(s['problem'])}</p>"
+    H.append(f"<p><b>{s['score']}</b> (A scores 1.0; 0.67 to 2 for a finished layout, below 0.5 for an unfinished one). "
+             f"{html.escape(s['basis'])}. A ranking of B against A on these measures, not a verdict on either.</p>")
+    if s["finished"]:
+        H.append(f"<p>Electrical {s['electrical']}, hygiene {s['hygiene']}, quality {s['quality']}. "
+                 "Each ratio is A's figure over B's, clipped to 1/3 .. 3: above 1, B is better.</p>")
+        H.append(rep._t([{"measure": k, "ratio A/B": v} for k, v in s["ratios"].items()], ["measure", "ratio A/B"], num=("ratio A/B",)))
+    else:
+        H.append(f"<p>B is unfinished: {s['placed_share']:.0%} of parts on the board, {s['connections_made_share']:.0%} of "
+                 f"connections made (progress {s['progress']}).</p>")
+    return "".join(H)
 
 
 def write_html(out, od, charts):
@@ -175,6 +204,8 @@ def write_html(out, od, charts):
         H.append(rep._t([{"A": a, "B": b_[0], "pad overlap": b_[1]} for a, b_ in n["renamed"].items()], ["A", "B", "pad overlap"]))
     H.append(f"<p>Only in A ({len(n['only_A'])}): {html.escape(', '.join(n['only_A'][:80]))}</p>")
     H.append(f"<p>Only in B ({len(n['only_B'])}): {html.escape(', '.join(n['only_B'][:80]))}</p>")
+    if out.get("layout_score"):
+        H.append(score_html(out["layout_score"]))
     H.append("<h2>Summary per check</h2>")
     H.append(rep._t([dict({"check": k}, **{kk: v for kk, v in c.items() if kk != "rows"}) for k, c in out["checks"].items()],
                     ["check", "findings_A", "findings_B", "better", "worse", "changed"],
@@ -226,6 +257,8 @@ def rediff(run_a, run_b, label=None, log=print):
                                    "better": sum(r["verdict"] == "better" for r in rows),
                                    "worse": sum(r["verdict"] == "worse" for r in rows),
                                    "changed": sum(r["verdict"] == "changed" for r in rows), "rows": rows}
+    out["layout_score"] = layout_quality.score(ca, cb)
+    log_score(out["layout_score"], log)
     od = os.path.join(RUNS, label or f"compare_{os.path.basename(run_a.rstrip('/'))}_vs_{os.path.basename(run_b.rstrip('/'))}")
     os.makedirs(od, exist_ok=True)
     charts = {}

@@ -47,6 +47,12 @@ measurements.
   assumed give warnings, not fails. These apply with either PDN engine (openpcbsi's or KiPI).
 - **Thermal**: a 2.5D board temperature map from part dissipation and I²R heating.
 - **EMC**: a ranked list of likely radiators, for review.
+- **Layout quality** (rankings, after RealPCB's grader): each IC supply pin's decoupling loop and
+  whether its capacitor is wired to it directly, regulator input and capacitor loops, switch-node
+  copper, crystal distance, the length and coupling of sensitive nodes (op-amp inputs, crystal nets),
+  and the share of signal tracks over a plane. What each net is for is read from the netlist. These
+  judge nothing unless `[rules.layout.judge]` gives a limit with a source; `compare` also scores a
+  layout against a reference layout of the same design (the reference scores 1.0).
 - **KiCad DRC**: KiCad's own design-rule check and schematic parity, run as part of the evaluation.
 - **Manufacturing** (`dfm`, a separate command): against a fabricator's published limits, track
   width, copper spacing, same-net gaps, holes and annular rings, hole and edge clearances, solder-mask
@@ -281,7 +287,7 @@ Without `-c CONFIG`, the configuration is detected from the board and the report
 | `init BOARD` | Draft a configuration for a new board (`<board>.openpcbsi.toml`, beside it) to review. |
 | `evaluate BOARD -c CFG` | Run every check plus KiCad DRC: a scorecard and an exit code (0 ok, 1 warn, 2 fail). |
 | `check BOARD -c CFG --checks ...` | Run only some checks, without the scorecard or DRC: quick, during layout. |
-| `compare A B -c CFG` | See what changed between two layouts of the same design. |
+| `compare A B -c CFG` | See what changed between two layouts of the same design, and score B against A as the reference (1.0 = as good as A). |
 | `plan BOARD --layer L --zdiff Z` | Find the track width for a target impedance (`--z0 Z` for single-ended). |
 
 `--checks` takes a comma-separated list from `drc` (electrical rules), `impedance`, `crosstalk`, `si`,

@@ -73,7 +73,11 @@ def parse_stackup(board_text):
 
         def val(key, cast=float, text=body):
             mm = re.search(r'\(%s "?([^")]+)"?\)' % key, text)
-            return cast(mm.group(1)) if mm else None
+            if not mm:
+                return None
+            # a number may carry a flag after it: KiCad writes "(thickness 0.2104 locked)" for a thickness locked
+            # against the board-thickness adjustment
+            return cast(mm.group(1).split()[0]) if cast is float else cast(mm.group(1))
 
         # a dielectric of several plies ("addsublayer"): the thicknesses add, permittivity and loss tangent
         # are weighted by thickness

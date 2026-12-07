@@ -49,8 +49,11 @@ any rail), `not built`, `pass`. Only a check that judged something and found not
 
 Families: `G1` (general electrical rules), `RP` (return path and grounding), `SD` (supply
 delivery: DC drop and PDN impedance), `SI` (impedance, crosstalk, net models, vias), `TH`
-(thermal), `EMC`, `EV` (process: KiCad DRC), `PL` (placement) and `FS` (field-solver gates); the
-last two are not built yet.
+(thermal), `EMC`, `EV` (process: KiCad DRC), `PL` (placement) and `FS` (field-solver gates). `FS`
+and the placement checks PL1-PL10 are not built yet; `PL` holds the layout-quality measures
+(`decap_loop`, `decap_wiring`, `regulator_loop`, `switch_node`, `crystal`, `sensitive_node`,
+`ground_share`, `layout_board`), which are `not judged` (rankings, their findings `info`) unless
+`[rules.layout.judge]` gives one a limit with a source that can be checked.
 
 ### A finding
 

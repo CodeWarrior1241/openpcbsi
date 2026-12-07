@@ -52,6 +52,14 @@ DEFAULTS = {
         "stitching_map": {"enabled": True, "cell_mm": 0.25, "p90_mm": 5.0, "void_mm": 2.0, "void_warn_mm2": 100.0},
         "return_proximity": {"enabled": True, "classes": [], "max_mm": 1.0, "min_len_mm": 1.0},
         "breakout": {"enabled": True, "classes": [], "neck_min_mm": 0.5},       # #24
+        # LQ1-LQ8 (layout_quality.py): rankings. The figures below are RealPCB's reference figures (measured on
+        # production layouts that are not published); an item beyond one is listed at severity info. `judge`
+        # gives a measure a limit (warn) only with a source that can be checked, as [dfm.judge]:
+        #   source = { kind = "standard", document = "..." }   decap_loop_mm, wired = true, hot_loop_mm,
+        #   regulator_loop_mm, crystal_mm, switch_node_mm2, sensitive_length_mm, sensitive_coupled_mm2, ground_share_min
+        "layout": {"enabled": True, "cell_mm": 0.05, "decap_near_mm": 10.0, "regulator_near_mm": 20.0,
+                   "hot_loop_mm": 15.0, "crystal_mm": 15.0, "wired_factor": 2.0, "wired_extra_mm": 5.0,
+                   "couple_mm": 0.5, "edge_mm": 1.0, "judge": {}},
     },
     "xsec": {
         "res_um": 5.0,

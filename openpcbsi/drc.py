@@ -1017,9 +1017,9 @@ RULES = [
 
 
 def _rules2():
-    from . import rules2
+    from . import layout_quality, rules2
     return [("stitching_map", rules2.stitching_map), ("return_proximity", rules2.return_proximity),
-            ("breakout", rules2.breakout)]
+            ("breakout", rules2.breakout), ("layout", layout_quality.run)]
 
 
 def run(ctx, only=None, log=print):

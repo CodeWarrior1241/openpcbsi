@@ -704,6 +704,102 @@ def footprint_thermal_vias_board(out, name="fp_thermal_vias"):
     return b.save()
 
 
+def layout_quality_board(out, name="lq", variant="ref"):
+    """One small 2-layer design with a known answer for every layout-quality measure. Three layouts of it:
+    `ref`, `worse` (C2 and the crystal moved away from U1, the rest unchanged) and `unfinished` (ref without XO's
+    tracks). A GND pour fills B.Cu except a notch (x 18-28, y 24-40) under the SIGB track. Writes
+    <board>.expected.json with the figures the construction gives.
+      U1  8 pads: 1 +3V3 power_in (5, 13.5), 2 GND, 3 SIG2, 4 XI (5, 16.5), 5 XO (15, 16.5), 6 SIG, 7 +3V3 input
+          (an enable tied to the rail: not a supply pin), 8 +3V3 power_in (15, 13.5)
+      C1  +3V3 pad 1.5 mm from pin 1, its GND pad 1 mm from a ground via: loop 2.5 mm, wired directly
+      C2  ref: the same beside pin 8 (loop 2.5 mm) but joined to it by an 18.5 mm detour (not wired directly);
+          worse: 12.59 mm from pin 8, so C1 is pin 8's nearest (loop 11.5 + 1 = 12.5 mm), wired directly by C2
+      Y1  crystal on XI / XO: 7.11 mm from U1 (worse: 18.07 mm); XI runs 0.5 mm (centres) beside a SIG track for 4 mm
+      U3  buck: VIN pin 1.5 mm from C5, C5's GND pad 2.69 mm from U3's GND pin: input loop 4.19 mm; SW track
+          2 x 1 mm (2.79 mm2 of copper) to L1; C6, C7 on +5V"""
+    import json
+    import math
+    b = Board(_p(out, name), layers=2, size=(50, 40))
+    b.zone("B.Cu", [(0, 0), (50, 0), (50, 40), (28, 40), (28, 24), (18, 24), (18, 40), (0, 40)], "GND")
+    sig = []                                           # (net, points, width): the signal tracks, for the share
+
+    def tr(pts, w, net, signal=True):
+        b.track("F.Cu", pts, w, net)
+        if signal:
+            sig.append((net, pts, w))
+
+    def via(x, y):
+        b.via(x, y, "GND", drill=0.3, size=0.6)
+    u1 = [(1, "+3V3", -5, -1.5, "power_in"), (2, "GND", -5, -0.5, "power_in"), (3, "SIG2", -5, 0.5, "passive"),
+          (4, "XI", -5, 1.5, "input"), (5, "XO", 5, 1.5, "output"), (6, "SIG", 5, 0.5, "passive"),
+          (7, "+3V3", 5, -0.5, "input"), (8, "+3V3", 5, -1.5, "power_in")]
+    b.footprint("U1", "MCU", 10, 15, [{"num": n, "net": net, "dx": dx, "dy": dy, "sx": 0.6, "sy": 0.4, "pintype": t}
+                                      for n, net, dx, dy, t in u1], courtyard=(-5.6, -2.2, 5.6, 2.2))
+    tr([(15, 13.5), (15, 14.5)], 0.25, "+3V3")         # pin 7 (enable) to pin 8
+    b.two_pin("C1", "100n", 3.0, 13.5, "GND", "+3V3")  # GND (2.5, 13.5), +3V3 (3.5, 13.5)
+    tr([(5, 13.5), (3.5, 13.5)], 0.25, "+3V3")
+    tr([(2.5, 13.5), (2.5, 12.5)], 0.25, "GND", False)
+    via(2.5, 12.5)
+    tr([(5, 14.5), (3.8, 14.5)], 0.25, "GND", False)   # U1 pin 2 to its via
+    via(3.8, 14.5)
+    tr([(3.5, 13.5), (3.5, 3), (16.5, 3), (16.5, 5 if variant != "worse" else 13.5)], 0.25, "+3V3")   # C1 to C2's side
+    if variant == "worse":
+        b.two_pin("C2", "100n", 17.0, 26.0, "+3V3", "GND")       # +3V3 (16.5, 26), GND (17.5, 26)
+        tr([(15, 13.5), (16.5, 13.5), (16.5, 26)], 0.25, "+3V3")
+        tr([(17.5, 26), (17.5, 27)], 0.25, "GND", False)
+        via(17.5, 27)
+        u1_loop, yy = 11.5 + 1.0, 34.0
+    else:
+        b.two_pin("C2", "100n", 17.0, 13.5, "+3V3", "GND")       # +3V3 (16.5, 13.5), GND (17.5, 13.5)
+        tr([(15, 13.5), (15, 5), (16.5, 5), (16.5, 13.5)], 0.25, "+3V3")   # the detour
+        tr([(17.5, 13.5), (17.5, 12.5)], 0.25, "GND", False)
+        via(17.5, 12.5)
+        u1_loop, yy = 2.5, 22.0
+    # crystal: XI from pin 4 down x = 5, XO from pin 5 down x = 15; Y1's pads at (9.5, yy) and (10.5, yy)
+    b.two_pin("Y1", "16MHz", 10.0, yy, "XI", "XO")
+    tr([(5, 16.5), (5, yy), (9.5, yy)], 0.2, "XI")
+    if variant != "unfinished":
+        tr([(15, 16.5), (15, yy), (10.5, yy)], 0.2, "XO")
+    b.track("F.Cu", [(4.5, 17.5), (4.5, 21.5)], 0.2, "SIG")    # beside XI (one pad on SIG: not a signal net here)
+    # buck converter
+    u3 = [(1, "VIN", -1.5, -1), (2, "GND", -1.5, 0), (3, "SW", 1.5, -1), (4, "FB", 1.5, 0), (5, "VIN", -1.5, 1),
+          (6, "BOOT", 1.5, 1)]
+    b.footprint("U3", "BUCK", 40, 10, [{"num": n, "net": net, "dx": dx, "dy": dy, "sx": 0.6, "sy": 0.4} for n, net, dx, dy in u3],
+                courtyard=(-2.1, -1.6, 2.1, 1.6))
+    b.two_pin("C5", "10u", 36.5, 9.0, "GND", "VIN")    # GND (36, 9), VIN (37, 9)
+    b.footprint("J1", "VIN", 37.0, 7.2, [{"num": 1, "net": "VIN", "dx": 0, "dy": 0, "sx": 0.6, "sy": 0.6}])
+    tr([(38.5, 9), (37, 9)], 0.25, "VIN")
+    tr([(38.5, 11), (37, 11), (37, 9)], 0.25, "VIN")
+    tr([(37, 7.2), (37, 9)], 0.25, "VIN")
+    tr([(36, 9), (36, 8)], 0.25, "GND", False)
+    via(36, 8)
+    tr([(38.5, 10), (39.6, 10)], 0.25, "GND", False)
+    via(39.6, 10)
+    b.two_pin("L1", "4u7", 44.0, 9.0, "SW", "+5V")     # SW (43.5, 9), +5V (44.5, 9)
+    tr([(41.5, 9), (43.5, 9)], 1.0, "SW")
+    b.two_pin("C6", "22u", 47.0, 9.0, "+5V", "GND")
+    b.two_pin("C7", "22u", 47.0, 11.0, "+5V", "GND")
+    tr([(44.5, 9), (46.5, 9)], 0.25, "+5V")
+    tr([(46.5, 9), (46.5, 11)], 0.25, "+5V")
+    for y in (9, 11):
+        tr([(47.5, y), (48.5, y)], 0.25, "GND", False)
+        via(48.5, y)
+    # SIGB over the notch: the only signal copper with no plane under it
+    for ref, x in (("TP1", 20.0), ("TP2", 26.0)):
+        b.footprint(ref, "TP", x, 30.0, [{"num": 1, "net": "SIGB", "dx": 0, "dy": 0, "sx": 0.8, "sy": 0.8}])
+    tr([(20, 30), (26, 30)], 0.2, "SIGB")
+    path = b.save()
+    seg = [(net, math.hypot(x2 - x1, y2 - y1) * w) for net, pts, w in sig for (x1, y1), (x2, y2) in zip(pts, pts[1:])]
+    total = sum(a for _, a in seg)
+    bare = sum(a for net, a in seg if net == "SIGB")
+    exp = {"decap_U1": u1_loop, "decap_U3_VIN": 3.5, "hot_loop": 1.5 + math.hypot(2.5, 1.0),
+           "switch_area": 2.0 + math.pi * 0.25, "crystal": math.hypot(4.5, yy - 16.5),
+           "xi_length": (yy - 16.5) + 4.5, "ground_share": (total - bare) / total,
+           "c2_wired": variant == "worse"}
+    json.dump(exp, open(path + ".expected.json", "w"), indent=1)
+    return path
+
+
 KICAD6_BOARD = """(kicad_pcb (version 20221018) (generator pcbnew)
   (general (thickness 1.6))
   (paper "A4")
