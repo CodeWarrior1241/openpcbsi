@@ -104,15 +104,21 @@ warnings (one of them needs a longer time cap).
 
 ## Requirements
 
-- `kicad-cli` of KiCad 10 (it refills zones on a copy, runs KiCad's DRC and plots files). For a board
+- `kicad-cli` of KiCad 10 (tested: 10.0.8; it refills zones on a copy, runs KiCad's DRC and plots files). For a board
   saved by a newer KiCad (KiCad 10.99, as Backplane's KiCad writes it), a `kicad-cli` of that KiCad:
   openpcbsi takes `OPENPCBSI_KICAD_CLI`, then `BACKPLANE_KICAD_CLI`, then the one on the `PATH`, the
   first that opens the board's file version.
-- Python 3.11 or newer with numpy, scipy and matplotlib.
+- Python 3.12 or 3.13. The parsers' pinned wheels exist for these two only, so `deps/setup_parsers.sh`
+  cannot install on 3.11 or 3.14. Tested: CPython 3.12 on Linux x86-64. On 3.13 nothing has been run, and
+  the tested numpy does not exist for it (numpy 1.26 has no 3.13 build).
+- numpy 1.26.4, scipy 1.11.4 and matplotlib 3.6.3 or newer (`pyproject.toml`). These exact versions are
+  the tested ones (Ubuntu 24.04's `python3-numpy`, `python3-scipy`, `python3-matplotlib`, which the
+  parsers' site uses too); newer releases, numpy 2 among them, have not been tested.
 - The file parsers: `deps/setup_parsers.sh` checks out kicad-monkey 2026.12.4.post1 and KiCadFiles 1.0.5 at
   their pinned commits (`deps/parsers.lock`) and installs kicad-monkey's dependencies into `deps/`.
   openpcbsi reads boards with them; KiCad's own `pcbnew` Python module, which KiCad has deprecated,
   is no longer needed. It can still be used (`OPENPCBSI_READER=pcbnew`, KiCad's system `python3`).
+  The first setup downloads from GitHub and PyPI and checks every file against its pinned SHA-256.
 - Optional: [KiPI](https://github.com/drewsum/KiPI), a finite-element DC and PDN solver that
   openpcbsi can use in place of its own. `deps/setup_kipi.sh` installs the pinned version into
   `deps/` in its own environment; see [deps/README.md](deps/README.md).
@@ -127,6 +133,27 @@ command; an installed copy finds the parsers through `OPENPCBSI_DEPS` (a `deps/`
 Caches and results go to `cache/` and `runs/` beside a checkout, or under `./openpcbsi/` for an
 installed copy; `OPENPCBSI_CACHE`, `OPENPCBSI_RUNS` and `OPENPCBSI_DEPS` set them. The board is only
 read, never modified.
+
+A fresh checkout in any folder is recreated by `deps/setup_parsers.sh` (and `deps/setup_kipi.sh` for
+KiPI); nothing else of the tool lives outside the repository. Kept out of it on purpose: each board's
+configuration (`<board>.openpcbsi.toml` beside the board), the fabricators' documents that `fab-check`
+compares against (`OPENPCBSI_FAB_DOCS`), and the boards of the reference corpus.
+
+### Running the tests
+
+`python3 tests/acceptance.py` runs the fast tests (`--slow` adds the long ones, `--items 1,3` picks some).
+The tests build their boards through KiCad's own `pcbnew` Python module, so they run under the Python
+that KiCad installs it for (the system `python3` on Linux; tested with KiCad 10.0.8). A test that lacks an
+input reports `blocked` and says which:
+
+| Tests | Need |
+|---|---|
+| #85 (KiCad 10.99 files) | `OPENPCBSI_KICAD_CLI` or `BACKPLANE_KICAD_CLI`: a `kicad-cli` that opens 10.99 files |
+| #32 (live board) | `OPENPCBSI_KIPY_PYTHON`: a Python with kicad-python (`kipy`) |
+| #36 (packaging) | Windows and macOS runners for those platforms; on Linux the install itself is checked |
+| `--slow` 3D tests | `OPENPCBSI_OPENEMS_PYTHON`: a Python with openEMS and CSXCAD |
+| #50, #80 (reference corpus, `--slow`) | `python3 tests/harness/corpus.py build` first (about an hour), which fetches the open boards from GitHub at their pinned commits and reads KiCad's demo boards from `KICAD_DEMOS` (default `/usr/share/kicad/demos`). Run `python3 -m openpcbsi correlate --fetch` before it, or the measured Antmicro board is skipped. The private boards (`OPENPCBSI_PILOT_BOARD`, `OPENPCBSI_AU7P_BACKPLANE_BOARD`) are skipped when unset. A `SNAPSHOT_VERSION` change needs the corpus built again. |
+| #98 (`--slow`) | network: RealPCB's public boards, fetched from GitHub at a pinned commit into the cache |
 
 openpcbsi reads KiCad 10.0 and KiCad 10.99 board files as they are (the file reader, on kicad-monkey;
 footprints placed by `(transform ...)` included). Zone refill, KiCad's DRC and plots run with a
