@@ -247,8 +247,11 @@ def outline(items):
     if not lines:
         return []
     merged = ops.unary_union(lines)
-    faces = [geometry.Polygon(p.exterior) for p in ops.polygonize(merged)]
-    rep = [f.representative_point() for f in faces]
+    polys = list(ops.polygonize(merged))
+    faces = [geometry.Polygon(p.exterior) for p in polys]
+    # a point of each face's own area (its holes left out): the full outline's point could fall inside a cutout,
+    # which took the board for a hole (a cutout over the board's centre gave no outline at all)
+    rep = [p.representative_point() for p in polys]
     depth = [sum(1 for j, g in enumerate(faces) if j != i and g.contains(rep[i])) for i in range(len(faces))]
     out = []
     for i, f in enumerate(faces):

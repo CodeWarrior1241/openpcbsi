@@ -21,7 +21,7 @@ import sys
 
 from . import padgeom
 
-SNAPSHOT_VERSION = 21  # 21: the net of a copper graphic shape (kicad-monkey keeps it as an unknown token); 20: KiCad 6 and 7 references and values (fp_text); 19: a trailing line break adds no line; 18: multi-line text, top and bottom alignment; 17: text variables resolved; 16: text pen clamped to a quarter of its size; 15: justified text offset, chamfered round corners, via pads kept where a pad overlaps; 14: zones on mask and paste layers, paste shapes; 13: silkscreen (silk); 12: copper graphics and text (copper_gfx); no-net copper is copper
+SNAPSHOT_VERSION = 22  # 22: a cutout over the board's centre no longer takes the board for a hole (the outline was empty); 21: the net of a copper graphic shape (kicad-monkey keeps it as an unknown token); 20: KiCad 6 and 7 references and values (fp_text); 19: a trailing line break adds no line; 18: multi-line text, top and bottom alignment; 17: text variables resolved; 16: text pen clamped to a quarter of its size; 15: justified text offset, chamfered round corners, via pads kept where a pad overlaps; 14: zones on mask and paste layers, paste shapes; 13: silkscreen (silk); 12: copper graphics and text (copper_gfx); no-net copper is copper
                        # 11: coordinates kept to 1 nm (KiCad's unit), each standard pad's exact core and radius
                        #     (padgeom.core), each arc chord with its arc's centre and radius, padstacks per layer
                        # 10: footprint body outline (convex hull of its fabrication-layer shapes)

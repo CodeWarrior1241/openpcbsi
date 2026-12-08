@@ -194,8 +194,8 @@ class Board:
         if len(pts):
             self.bbox = (pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max())
         else:
-            allx = np.r_[self.tracks["x1"], self.vias["x"]]
-            ally = np.r_[self.tracks["y1"], self.vias["y"]]
+            allx = np.r_[self.tracks["x1"], self.vias["x"], [p["x"] for p in self.pads]]   # pads: a board with no tracks
+            ally = np.r_[self.tracks["y1"], self.vias["y"], [p["y"] for p in self.pads]]
             self.bbox = (allx.min() - 1, ally.min() - 1, allx.max() + 1, ally.max() + 1)
         self._rasters = {}
         self._grid = None

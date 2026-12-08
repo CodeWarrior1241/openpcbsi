@@ -2989,6 +2989,44 @@ def t99_locked_thickness():
     return ok("a locked 1.13 mm core read as 1.13 mm; the board is checked")
 
 
+@case(100, "Board outline: a cut-out over the board's centre is a hole in the board (not the board taken for a hole); a board with no outline and no tracks is still read")
+def t100_centre_cutout():
+    d = out_dir("t100")
+    b = boards.cutout_board(d)
+    sys.path.insert(0, ROOT)
+    from openpcbsi import geom
+    from openpcbsi import run as R
+    brd = R.load(b)[0]
+    rings = brd.outline_rings()
+    area = abs(geom.ring_area(rings[0])) - sum(abs(geom.ring_area(r)) for r in rings[1:]) if rings else 0.0
+    need(len(brd.snap["outline"]) == 1 and len(rings) == 2 and abs(area - 976.0) < 0.01,
+         f"outline: {len(brd.snap['outline'])} polygons, {len(rings)} rings, {area:.1f} mm2 (976 expected)")
+    # the same board with its outline drawing removed: read, its extent taken from the parts
+    txt = open(b).read()
+    kept, i = [], 0
+    for m in re.finditer(r"\n\t\(gr_(line|rect|arc|circle|poly)\b", txt):
+        if m.start() < i:
+            continue
+        depth, j = 0, m.start() + 2
+        while True:
+            depth += {"(": 1, ")": -1}.get(txt[j], 0)
+            j += 1
+            if depth == 0:
+                break
+        if '(layer "Edge.Cuts")' in txt[m.start():j]:
+            kept.append(txt[i:m.start()])
+            i = j
+    nb = os.path.join(d, "no_outline", "no_outline.kicad_pcb")
+    os.makedirs(os.path.dirname(nb), exist_ok=True)
+    open(nb, "w").write("".join(kept) + txt[i:])
+    try:
+        brd2 = R.load(nb)[0]
+    except Exception as e:
+        return need(False, f"a board with no outline and no tracks was not read: {type(e).__name__}: {e}")
+    need(not brd2.snap["outline"] and brd2.bbox[0] < 6.0 < brd2.bbox[2], f"no-outline board: extent {brd2.bbox}")
+    return ok(f"one polygon with its hole, {area:.0f} mm2; without an outline the extent comes from the parts")
+
+
 @case(80,"Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)
 def t80_built_boards():
     sys.path.insert(0, os.path.join(ROOT, "tests", "harness"))

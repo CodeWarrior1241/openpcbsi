@@ -800,6 +800,15 @@ def layout_quality_board(out, name="lq", variant="ref"):
     return path
 
 
+def cutout_board(out, name="cutout"):
+    """A 40 x 30 mm board with a 16 x 14 mm cut-out over its centre (as a module that sits in the board), one
+    part beside it and no tracks. Known answer: one outline polygon with two rings, 1200 - 224 = 976 mm2."""
+    b = Board(_p(out, name), layers=4, size=(40, 30))
+    b.outline([(12, 8), (28, 8), (28, 22), (12, 22)])
+    b.two_pin("C1", "100n", 6.0, 15.0, "GND", "+3V3")
+    return b.save()
+
+
 KICAD6_BOARD = """(kicad_pcb (version 20221018) (generator pcbnew)
   (general (thickness 1.6))
   (paper "A4")
