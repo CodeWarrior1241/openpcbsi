@@ -31,12 +31,26 @@ def _ring_perim(r):
     return float(np.hypot(d[:, 0], d[:, 1]).sum())
 
 
-def measure(polys, cx=0.0, cy=0.0, rot_deg=0.0, symmetric=False):
+SIMPLE = ("rect", "roundrect", "oval", "circle")
+
+
+def simple(shape, chamfered=False):
+    """True for a pad shape whose largest inscribed disc is exactly min(w, h): a rectangle, rounded rectangle,
+    oval or circle (not chamfered, not a trapezoid, not custom)."""
+    return (shape or "").lower() in SIMPLE and not chamfered
+
+
+def measure(polys, cx=0.0, cy=0.0, rot_deg=0.0, symmetric=False, size=None):
     """Measurements of one pad's polygons (the [outline, hole, ...] lists of a snapshot), or None
     when there is no polygon. `symmetric`: the polygon is a rectangle, rounded rectangle, oval or
-    circle, whose largest inscribed disc is exactly min(w, h) (no raster needed)."""
+    circle, whose largest inscribed disc is exactly min(w, h) (no raster needed; see simple()); with
+    `size` (the pad's own width and height, when the polygon is its copper) that is min(size), free of
+    the polygon's arc approximation. A polygon with a hole, or of several parts, is measured on the
+    raster whatever `symmetric` says."""
     if not polys:
         return None
+    if symmetric and (len(polys) != 1 or len(polys[0]) != 1):
+        symmetric = False
     a = math.radians(rot_deg or 0.0)
     ca, sa = math.cos(a), math.sin(a)
     area, perim, pts = 0.0, 0.0, []
@@ -57,7 +71,7 @@ def measure(polys, cx=0.0, cy=0.0, rot_deg=0.0, symmetric=False):
     v = dx * sa + dy * ca
     w, h = float(u.max() - u.min()), float(v.max() - v.min())
     return {"w": round(w, 5), "h": round(h, 5), "area": round(area, 6), "perim": round(perim, 5),
-            "inscribed_d": round(min(w, h) if symmetric else inscribed_diameter(polys, min(w, h)), 4)}
+            "inscribed_d": round((min(size) if size else min(w, h)) if symmetric else inscribed_diameter(polys, min(w, h)), 4)}
 
 
 def inscribed_diameter(polys, scale=None):

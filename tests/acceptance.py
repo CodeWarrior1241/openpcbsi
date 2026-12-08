@@ -3027,6 +3027,33 @@ def t100_centre_cutout():
     return ok(f"one polygon with its hole, {area:.0f} mm2; without an outline the extent comes from the parts")
 
 
+@case(101, "Pad sizes: a rectangle, rounded rectangle, oval or circle pad's inscribed disc is min(w, h) exactly, in both readers; a custom (L-shaped) pad's is measured on the raster; 1,200 through-hole pads are read in under a minute")
+def t101_pad_inscribed():
+    d = out_dir("t101")
+    b = boards.pad_shapes_board(d)
+    sys.path.insert(0, ROOT)
+    from openpcbsi import snapshot
+    from openpcbsi.parse import monkey
+    t = time.time()
+    snap = monkey.extract(b)
+    dt = time.time() - t
+    gold = snapshot.extract(b)                          # the pcbnew reader
+    lines = []
+    for s, who in ((snap, "kicad-monkey"), (gold, "pcbnew")):
+        u1 = {q["num"]: q for q in s["pads"] if q["ref"] == "U1"}
+        for num, want in (("1", 0.8), ("2", 0.9), ("3", 1.0), ("4", 1.7)):
+            got = u1[num]["dims"]["inscribed_d"]
+            need(abs(got - want) < 1e-4, f"{who}: U1 pad {num} ({u1[num]['shape']}) inscribed {got} mm, {want} expected")
+        L = u1["5"]["dims"]
+        # an L of 0.6 mm arms: the largest disc sits in the inner corner, 2 sqrt2 t / (1 + sqrt2) = 0.703 mm across
+        want = 2 * math.sqrt(2) * 0.6 / (1 + math.sqrt(2))
+        need(abs(L["inscribed_d"] - want) < 0.01 and L["w"] > 1.9, f"{who}: the L-shaped pad: {L} ({want:.3f} mm expected)")
+        lines.append(f"{who} L pad {L['inscribed_d']} mm")
+    n = sum(1 for q in snap["pads"] if q["ref"].startswith("J"))
+    need(n == 1200 and dt < 60, f"{n} header pads read in {dt:.0f} s")
+    return ok(f"simple shapes exact in both readers; {', '.join(lines)}; {len(snap['pads'])} pads read in {dt:.1f} s")
+
+
 @case(80,"Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)
 def t80_built_boards():
     sys.path.insert(0, os.path.join(ROOT, "tests", "harness"))

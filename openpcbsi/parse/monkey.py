@@ -590,7 +590,10 @@ def extract(board_path, refill_dir=None):
                     paste_poly[pname] = shapes.rings(pg)
                 g = g_main
             own = polys or next((v for v in paste_poly.values() if v), None) or next((v["polys"] for v in mask.values() if v["polys"]), None) or []
-            dims = padgeom.measure(own, px, py, rot)
+            # a rectangle, rounded rectangle, oval or circle: its inscribed disc is min(w, h) exactly (the raster
+            # measurement took 20 minutes on a board of 3,800 through-hole pads)
+            dims = padgeom.measure(own, px, py, rot, symmetric=padgeom.simple(shp, bool(corners)),
+                                   size=(p.size_x, p.size_y) if polys else None)
             custom = shp == "custom"
             dx_ = float(p.drill or 0.0) if kind in ("pth", "npth") else 0.0
             dy_ = dx_

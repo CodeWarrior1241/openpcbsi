@@ -809,6 +809,26 @@ def cutout_board(out, name="cutout"):
     return b.save()
 
 
+def pad_shapes_board(out, name="pad_shapes"):
+    """U1: a rectangle 1.2 x 0.8, a rounded rectangle 1.4 x 0.9, an oval 1.5 x 1.0 and a 1.7 mm round through-hole
+    pad, whose inscribed discs are min(w, h) exactly, and an L-shaped custom pad (two 2.0 x 0.6 arms) whose disc is
+    smaller than its 2.0 x 2.0 extent. J1..J30: 40 round 1.7 mm through-hole pads each (1,200 pads)."""
+    b = Board(_p(out, name), layers=2, size=(110, 60))
+    b.footprint("U1", "SHAPES", 10, 10, [
+        {"num": 1, "net": "A", "dx": -6, "dy": 0, "sx": 1.2, "sy": 0.8, "shape": "rect"},
+        {"num": 2, "net": "B", "dx": -3, "dy": 0, "sx": 1.4, "sy": 0.9, "shape": "roundrect"},
+        {"num": 3, "net": "C", "dx": 0, "dy": 0, "sx": 1.5, "sy": 1.0, "shape": "oval"},
+        {"num": 4, "net": "D", "dx": 3, "dy": 0, "sx": 1.7, "sy": 1.7, "shape": "circle", "kind": "pth", "drill": 1.0},
+        {"num": 5, "net": "E", "dx": 7, "dy": 0, "sx": 0.6, "sy": 0.6, "shape": "custom",
+         "prims": [(-1.0, -1.0, 1.0, -0.4), (-1.0, -1.0, -0.4, 1.0)]}])
+    for k in range(30):
+        x, y = 20 + (k % 6) * 15, 8 + (k // 6) * 10
+        b.footprint(f"J{k + 1}", "HDR", x, y, [{"num": n + 1, "net": f"N{k}_{n}", "dx": (n % 8) * 1.8 - 6.3,
+                                                "dy": (n // 8) * 1.8 - 3.6, "sx": 1.7, "sy": 1.7, "shape": "circle",
+                                                "kind": "pth", "drill": 1.0} for n in range(40)])
+    return b.save()
+
+
 KICAD6_BOARD = """(kicad_pcb (version 20221018) (generator pcbnew)
   (general (thickness 1.6))
   (paper "A4")
