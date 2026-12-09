@@ -48,7 +48,9 @@ measurements.
 - **Thermal**: a 2.5D board temperature map from part dissipation and I²R heating, in still air (convection
   and radiation), calibrated against the measured θJA of 15 ADI µModules: results carry ±15 % (1σ) on the
   temperature rise ([docs/thermal.md](docs/thermal.md)).
-- **EMC**: a ranked list of likely radiators, for review.
+- **EMC**: a ranked list of likely radiators, for review, with closed-form cross-checks beside it: each plane
+  resonance's nearest rectangular-cavity mode (none within 10 %: more likely a capacitor anti-resonance), and a
+  skewed pair's common mode by Ott's formula.
 - **Layout quality** (rankings, after RealPCB's grader): each IC supply pin's decoupling loop and
   whether its capacitor is wired to it directly, regulator input and capacitor loops, switch-node
   copper, crystal distance, the length and coupling of sensitive nodes (op-amp inputs, crystal nets),
@@ -186,8 +188,17 @@ KiCad 10's `kicad-cli` must be on the `PATH`; see Requirements above.
    python3 -m openpcbsi init path/to/board.kicad_pcb      # writes path/to/board.openpcbsi.toml
    ```
 
-   The draft holds what was detected, with the assumptions as comments. Fill in what the board
-   cannot tell you:
+   The draft holds what was detected, with the assumptions as comments. A rail's voltage comes from its
+   net name, else from its regulator: a fixed-output part's name (AMS1117-3.3) or the feedback divider on
+   its FB pin (Vref from a part table); a name that disagrees with its divider is marked `# CHECK`. A
+   switching rail's draft names the part table's switching frequency, as an assumption.
+
+   With a schematic analysis from [kicad-happy](https://github.com/aklofas/kicad-happy) (the JSON of its
+   `analyze_schematic.py`), `init BOARD --schematic-analysis FILE` also takes rail voltages the board does
+   not give, and drafts its estimated rail currents and LDO dissipations; both stay marked as assumptions,
+   as kicad-happy guesses them from part names.
+
+   Fill in what the board cannot tell you:
    - edge rates of the signal classes;
    - rail currents (until you do, a rail is marked `current_assumed` and its DC drop is never
      judged worse than a warning);
@@ -522,4 +533,7 @@ layouts can be compared finding by finding.
 ## License
 
 MIT, see [LICENSE](LICENSE). KiPI is not included; `deps/setup_kipi.sh` fetches it under its own
-GPL-3.0 licence.
+GPL-3.0 licence. `openpcbsi/regulator_data.py` (regulator reference voltages and switching frequencies) and
+`openpcbsi/emc_formulas.py` (cavity modes, skew common mode, loop radiation) are taken from
+[kicad-happy](https://github.com/aklofas/kicad-happy) (MIT, © 2025 Andrew Klofas), with its notice in each
+file.

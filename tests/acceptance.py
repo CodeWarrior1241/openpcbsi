@@ -3098,6 +3098,85 @@ def t102_thermal_calibration():
               f"(films {rows[0][3]['h_top']}/{rows[0][3]['h_bot']} W/m2K at the first part); {table}")
 
 
+@case(103, "Rail voltages from the board: a feedback divider (Vref from the part table) and a fixed-output part name give a rail's voltage; a name that disagrees with its divider is flagged; a schematic analysis (kicad-happy) gives a voltage the board does not, and assumed currents and LDO dissipation marked as its")
+def t103_rail_voltages():
+    d = out_dir("t103")
+    import tomllib
+    b = boards.regulators_board(d)
+    sch = os.path.join(d, "schematic.json")
+    json.dump({"rail_voltages": {"VDD_AUX": 1.8, "VOUT_A": 3.3, "GND": None},
+               "power_budget": {"rails": {
+                   "VOUT_A": {"ic_count": 1, "ics": [], "estimated_load_mA": 250},
+                   "VCC_IO": {"ic_count": 1, "ics": [], "estimated_load_mA": 100,
+                              "regulator": {"ref": "U2", "value": "AMS1117-3.3", "topology": "LDO", "output_voltage": 3.3},
+                              "ldo_dissipation": {"input_voltage": 12.0, "dropout": 8.7, "power_mW": 870.0}}}}},
+              open(sch, "w"))
+    rc, so, se, dt = run(["init", b, "--schematic-analysis", sch])
+    cp = b[:-len(".kicad_pcb")] + ".openpcbsi.toml"
+    need(rc == 0 and os.path.exists(cp), f"init: rc {rc}, {se[-300:]}")
+    text = open(cp).read()
+    rails = {r["net"]: (k, r) for k, r in tomllib.loads(text).get("rails", {}).items()}
+    block = lambda net: text.split(f"[rails.{rails[net][0]}]")[1].split("\n[")[0]
+    want = 0.8 * (1 + 31.6 / 10.0)
+    need("VOUT_A" in rails and abs(rails["VOUT_A"][1]["v"] - want) < 1e-3 and "feedback divider of U1" in block("VOUT_A"),
+         f"VOUT_A: {rails.get('VOUT_A')}")
+    need(rails["VOUT_A"][1].get("current_a") == 0.25 and "kicad-happy's schematic estimate" in block("VOUT_A")
+         and rails["VOUT_A"][1].get("current_assumed") is True, f"VOUT_A current: {rails['VOUT_A'][1]}")
+    need("VCC_IO" in rails and rails["VCC_IO"][1]["v"] == 3.3 and "a fixed 3.3 V part" in block("VCC_IO"), f"VCC_IO: {rails.get('VCC_IO')}")
+    need("+5V" in rails and rails["+5V"][1]["v"] == 5.0 and "# CHECK: the net name says 5 V" in block("+5V"),
+         f"+5V: {rails.get('+5V')}\n{block('+5V') if '+5V' in rails else ''}")
+    need("VDD_AUX" in rails and rails["VDD_AUX"][1]["v"] == 1.8 and "kicad-happy rail_voltages" in block("VDD_AUX"),
+         f"VDD_AUX: {rails.get('VDD_AUX')}")
+    need("# U2 = { power_w = 0.87 }" in text, "no assumed thermal draft for the LDO U2")
+    # without the schematic analysis the board alone still gives the divider and the fixed part, not VDD_AUX
+    rc, so, se, dt = run(["init", b, "--force"])
+    rails2 = {r["net"] for r in tomllib.loads(open(cp).read()).get("rails", {}).values()}
+    need({"VOUT_A", "VCC_IO"} <= rails2 and "VDD_AUX" not in rails2, f"board alone: {sorted(rails2)}")
+    return ok(f"VOUT_A {rails['VOUT_A'][1]['v']:.3f} V from U1's divider, VCC_IO 3.3 V from AMS1117-3.3, +5V flagged against "
+              f"its divider, VDD_AUX 1.8 V from the schematic analysis; current 0.25 A and U2 0.87 W as assumptions")
+
+
+@case(104, "EMC cross-check: a plane pair's resonances in the EMC ranking carry the nearest rectangular-cavity mode (closed form, after kicad-happy's formulas): TM10, TM01, TM11 and TM20 match within 10 %; a resonance far below the first mode matches none")
+def t104_emc_cavity():
+    d = out_dir("t104")
+    sys.path.insert(0, ROOT)
+    from openpcbsi import emc_formulas as ef
+    b = boards.plane_pair_board(d)
+    cfg = toml(os.path.join(d, "p.toml"), """
+[rails.V33]
+net = "+3V3"
+v = 3.3
+tol_pct = 5.0
+current_a = 1.0
+source = "U1"
+loads = ["U2"]
+ripple_pct = 3.0
+step_a = 0.5
+[pdn]
+fmax_hz = 2.5e9
+points = 400
+[engines]
+dc = "openpcbsi"
+pdn = "openpcbsi"
+""")
+    r = evaluate(b, "-c", cfg, "--checks", "pdn,emc", "--no-drc")
+    need(r["rep"], f"no report: {r['err'][-300:]}")
+    rows = [x for x in r["rep"]["checks"]["emc"]["rows"] if "plane resonance" in x["source"]]
+    need(rows, f"no plane resonance in the EMC ranking: {r['rep']['checks']['emc']['rows'][:3]}")
+    need(all("cavity_mode" in x for x in rows), f"a resonance without its cavity mode: {rows[:2]}")
+    table = [(x["f_mhz"], x["cavity_mode"], x["cavity_ratio"]) for x in rows]
+    matched = {x["cavity_mode"]: x for x in rows if x["cavity_match"]}
+    need({"TM10", "TM01", "TM11", "TM20"} <= set(matched), f"cavity modes matched: {sorted(matched)}: {table}")
+    sz = matched["TM10"]["cavity_size_mm"]
+    for mode, (m, n) in (("TM10", (1, 0)), ("TM01", (0, 1)), ("TM11", (1, 1)), ("TM20", (2, 0))):
+        f = ef.cavity_resonance_hz(sz[0] / 1e3, sz[1] / 1e3, matched[mode]["cavity_er"], m, n)
+        need(abs(matched[mode]["f_mhz"] * 1e6 / f - 1) <= 0.10, f"{mode}: {matched[mode]['f_mhz']} MHz against {f / 1e6:.0f}: {table}")
+    low = [x for x in rows if x["f_mhz"] < 500]
+    need(not low or not any(x["cavity_match"] for x in low), f"a resonance far below the first cavity mode was matched to one: {low}")
+    return ok("; ".join(f"{x['f_mhz']} MHz = {x['cavity_mode']} (x{x['cavity_ratio']})" for x in sorted(matched.values(), key=lambda x: x["f_mhz"]))
+              + (f"; {low[0]['f_mhz']} MHz (vias against the plane capacitance) matched to no mode" if low else ""))
+
+
 @case(80,"Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)
 def t80_built_boards():
     sys.path.insert(0, os.path.join(ROOT, "tests", "harness"))

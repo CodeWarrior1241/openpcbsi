@@ -69,6 +69,8 @@ def main(argv=None):
     i.add_argument("board")
     i.add_argument("-o", "--out")
     i.add_argument("--force", action="store_true")
+    i.add_argument("--schematic-analysis", default=None,
+                   help="a kicad-happy schematic analysis (JSON): rail voltages, assumed currents and LDO dissipation")
     c = sub.add_parser("check")
     c.add_argument("board", nargs="?")
     c.add_argument("--live", action="store_true")
@@ -202,7 +204,16 @@ def main(argv=None):
     if a.cmd == "init":
         from . import detect, snapshot
         snap = snapshot.load_or_extract(a.board, runmod.CACHE)
-        cfg, notes = detect.detect(snap)
+        sch = None
+        if a.schematic_analysis:
+            import json
+            sch = json.load(open(a.schematic_analysis))
+            if not isinstance(sch, dict) or not ("rail_voltages" in sch or "power_budget" in sch):
+                print(f"init: {a.schematic_analysis} is not a kicad-happy schematic analysis (no rail_voltages or power_budget)",
+                      file=sys.stderr)
+                return 1
+            sch["_path"] = os.path.abspath(a.schematic_analysis)
+        cfg, notes = detect.detect(snap, schematic=sch)
         out = a.out or os.path.splitext(os.path.abspath(a.board))[0] + runmod.CONFIG_SUFFIX     # beside the board
         if os.path.exists(out) and not a.force:
             print(f"init: {out} exists; use --force or -o", file=sys.stderr)

@@ -183,6 +183,62 @@ def _pad_area(p):
 OUT_FUNC = re.compile(r"^(?:V?OUT\w*|VO\d*|SW\d*|LX\d*|PH|VSW)$", re.I)
 IN_FUNC = re.compile(r"^(?:V?IN\w*|PVIN\w*)$", re.I)
 SWITCH_FUNC = re.compile(r"^(?:SW\d*|LX\d*|PH|VSW)$", re.I)
+FB_FUNC = re.compile(r"^(?:V?FB\d*|FEEDBACK|ADJ|VSENSE\d*)$", re.I)
+
+
+def divider_voltages(B, regs, power, gset):
+    """Regulator output voltages from the board: {net: (V, how, regulator)}. A fixed-output part (AMS1117-3.3,
+    LM7805) gives its voltage on its output nets; an adjustable one, the feedback divider on its FB / ADJ pin:
+    Vout = Vref (1 + Rtop / Rbottom), the top resistor(s) from the output to the pin, the bottom one(s) from the
+    pin to ground, Vref from the part table (regulator_data, from kicad-happy). A regulator with only a bottom
+    resistor (a uModule's top resistor is inside it) gives nothing."""
+    from . import regulator_data as rd
+    by_net = defaultdict(list)                       # net -> [(resistor, net at its other end, ohms)]
+    for r, f in B.fps.items():
+        pads = B.pads_by_ref.get(r, [])
+        if _prefix(r) != "R" or len(pads) != 2 or f.get("dnp"):
+            continue
+        ohm = parse_value(f.get("value", ""))
+        if not ohm:
+            continue
+        for p, q in ((pads[0], pads[1]), (pads[1], pads[0])):
+            if p["net"]:
+                by_net[p["net"]].append((r, q["net"], ohm))
+    out = {}
+    for reg in regs:
+        f = B.fps[reg]
+        vref, how = rd.lookup_regulator_vref(f.get("value", ""), f.get("fpid", ""))
+        if vref is None:
+            continue
+        if how == "fixed_suffix":
+            for n in regulator_outputs(B, reg, power, gset, regs):
+                out.setdefault(n, (abs(vref), f"part number of {reg} ({f.get('value')}): a fixed {abs(vref):g} V part", reg))
+            continue
+        for fb in sorted({p["net"] for p in B.pads_by_ref[reg] if p["net"] and FB_FUNC.match(pinfunc(p))}):
+            top = [(r, y, o) for r, y, o in by_net[fb] if y and y not in gset and y != fb]
+            bot = [(r, y, o) for r, y, o in by_net[fb] if y in gset]
+            if len({y for _, y, _ in top}) != 1 or not bot:
+                continue
+            rt = 1.0 / sum(1.0 / o for _, _, o in top)
+            rb = 1.0 / sum(1.0 / o for _, _, o in bot)
+            v = vref * (1.0 + rt / rb)
+            if 0.3 <= v <= 60.0:
+                out.setdefault(top[0][1], (round(v, 4), f"feedback divider of {reg} ({f.get('value')}): Vref {vref:g} V "
+                                           f"(part table) x (1 + {'+'.join(r for r, _, _ in top)} {rt:g} / "
+                                           f"{'+'.join(r for r, _, _ in bot)} {rb:g} ohm)", reg))
+    return out
+
+
+def _sch_lookup(table, net):
+    """A schematic analysis's entry for a board net: by its full name, else by its last path part when that is
+    unique there."""
+    if not table:
+        return None
+    if net in table:
+        return table[net]
+    leaf = net.split("/")[-1]
+    hits = [k for k in table if k.split("/")[-1] == leaf]
+    return table[hits[0]] if len(hits) == 1 else None
 MON_RE = re.compile(r"^(INA\d|PAC19|LTC29\d\d|LTC41\d\d|MAX9\d{3}|MAX4\d{3}|ADM1\d{3}|ACS7|LM5056|ADS7|TMP\d)", re.I)
 # voltage supervisors and reset ICs: they sit on a rail but do not supply it (TPS3840 matched REG_RE's TPS)
 SUP_RE = re.compile(r"^(TPS3[0-9]\d\d|TPS37\d\d|MAX8\d\d|MAX70\d|MAX6[3-4]\d\d|APX8\d\d|STM8\d\d|MCP1[0-3]\d(?!\d)|ADM8\d\d|"
@@ -277,7 +333,7 @@ def _has_conn(B, net):
     return any(_prefix(r) in CONN for r in B.parts_on(net))
 
 
-def rails(B, power, gnd):
+def rails(B, power, gnd, sch=None):
     """Each power net with a voltage in its name -> rail dict; the others are listed apart.
 
     The supply tree: regulator outputs (and their switch nodes) are the roots, series parts
@@ -285,6 +341,11 @@ def rails(B, power, gnd):
     nearest root, else its regulator, else a connector (assumed power entry)."""
     gset = set(gnd)
     regs = [r for r in B.fps if is_regulator(B, r, gset)]
+    div = divider_voltages(B, regs, power, gset)
+    power = set(power) | {n for n in div if n not in gset and len(B.pads_by_net.get(n, [])) >= 2}
+    sch = sch or {}
+    sch_v = {k: v for k, v in (sch.get("rail_voltages") or {}).items() if isinstance(v, (int, float))}
+    sch_budget = (sch.get("power_budget") or {}).get("rails") or {}
     reg_out, switch = {}, set()
     for r in regs:
         for n in regulator_outputs(B, r, power, gset, regs):
@@ -328,6 +389,10 @@ def rails(B, power, gnd):
         if n in volt:
             return volt[n]
         v = voltage_from_name(n)
+        if v is None and n in div:
+            v = div[n][0]
+        if v is None and _sch_lookup(sch_v, n) is not None:
+            v = abs(float(_sch_lookup(sch_v, n)))
         if v is None and n in parent and depth < 20:
             ref = parent[n][0]
             up = next((x for r, k, a, b in edges if r == ref for x in (a, b) if x != n), None)
@@ -372,8 +437,18 @@ def rails(B, power, gnd):
                     break
         if srcs:
             out[key].update(current_a=round(cur, 6), current_assumed=False, current_source=", ".join(srcs))
-        if voltage_from_name(net) is None:
-            out[key]["v_from"] = "supply side of " + src
+        else:
+            bud = _sch_lookup(sch_budget, net) or {}
+            if bud.get("estimated_load_mA"):
+                out[key].update(current_a=round(bud["estimated_load_mA"] / 1000.0, 4),
+                                current_from="kicad-happy's schematic estimate (a guess per IC from its name)")
+        vn = voltage_from_name(net)
+        if vn is None:
+            out[key]["v_from"] = (div[net][1] if net in div else
+                                  "schematic analysis (kicad-happy rail_voltages)" if _sch_lookup(sch_v, net) is not None
+                                  else "supply side of " + src)
+        elif net in div and abs(div[net][0] - vn) > 0.05 * vn:
+            out[key]["v_check"] = f"the net name says {vn:g} V; the {div[net][1]} gives {div[net][0]:g} V"
         # drafts for the PDN inputs a person must source (init writes them as comments): connector loads
         # (the inductance beyond their pins, SD10) and a buck's inductor as the source (switching ripple, SD11)
         draft = {}
@@ -392,6 +467,11 @@ def rails(B, power, gnd):
             reg = reg_out.get(other)
             draft["switching"] = {"inductor": src, "value": B.fps.get(src, {}).get("value", ""), "regulator": reg,
                                   "regulator_value": B.fps.get(reg, {}).get("value", "") if reg else ""}
+            if reg:
+                from . import regulator_data as rd
+                fsw = rd.lookup_switching_freq(B.fps.get(reg, {}).get("value", ""))
+                if fsw:
+                    draft["switching"]["fsw_khz"] = round(fsw / 1e3, 3)
         if draft:
             out[key]["draft"] = draft
     return out, left
@@ -426,8 +506,10 @@ def _loads(B, net, src, edges, parent):
                   if net in (a, b) and ref != src and parent.get(b if a == net else a, (None,))[0] == ref)
 
 
-def detect(snap, suffixes=None):
-    """-> (config dict, notes dict). notes lists what was assumed and what was left out."""
+def detect(snap, suffixes=None, schematic=None):
+    """-> (config dict, notes dict). notes lists what was assumed and what was left out. `schematic`: a
+    kicad-happy schematic analysis (the JSON of its analyze_schematic.py), used for rail voltages the board
+    does not give, assumed rail currents and assumed LDO dissipation (all marked as from it)."""
     from .config import DEFAULTS
     suffixes = suffixes or DEFAULTS["pairs"]["suffixes"]
     B = _Board(snap)
@@ -478,7 +560,7 @@ def detect(snap, suffixes=None):
     big_ics = sorted((r for r in B.fps if _prefix(r) in ("U", "IC") and len(B.pads_by_ref[r]) >= 32),
                      key=lambda r: -len(B.pads_by_ref[r]))
     cfg["rules"]["decap"] = {"load_refs": bgas or big_ics[:3]}
-    rl, no_v = rails(B, power, gnd)
+    rl, no_v = rails(B, power, gnd, schematic)
     cfg["rails"] = {k: {kk: vv for kk, vv in v.items() if kk not in ("source_kind", "draft")} for k, v in rl.items()}
     notes["rail_drafts"] = {k: v["draft"] for k, v in rl.items() if v.get("draft")}
     regs = sorted(r for r in B.fps if is_regulator(B, r, set(gnd)))
@@ -495,7 +577,18 @@ def detect(snap, suffixes=None):
         notes["left_out"].append(f"power net {e['net']}: {why} (source {e['source'] or '-'}, loads {', '.join(e['loads']) or '-'})")
     if not any("ripple_pct" in r for r in cfg["rails"].values()):
         notes["left_out"].append("PDN impedance (G11): needs ripple_pct and step_a per rail, not on the board")
-    notes["left_out"].append("thermal dissipation per part (G13): only I2R of the assumed rail currents")
+    th = {}
+    for net, bud in (((schematic or {}).get("power_budget") or {}).get("rails") or {}).items():
+        reg, ldo = bud.get("regulator") or {}, bud.get("ldo_dissipation") or {}
+        if reg.get("ref") in B.fps and ldo.get("power_mW"):
+            th[reg["ref"]] = {"power_w": round(ldo["power_mW"] / 1000.0, 4),
+                              "why": f"LDO on {net}: {ldo.get('dropout')} V drop x the estimated load (kicad-happy, assumed)"}
+    if th:
+        notes["thermal_drafts"] = th
+    if schematic is not None:
+        notes["schematic_analysis"] = schematic.get("_path", "")
+    notes["left_out"].append("thermal dissipation per part (G13): only I2R of the assumed rail currents"
+                             + (" (LDO drafts from the schematic analysis are commented in [thermal.parts])" if th else ""))
     notes["left_out"].append("G7 channels and G3 drivers/terminations: none configured")
     notes["fields"] = {k: v["kind"] for k, v in ar.items()}
     notes["reference_nets"] = cfg["board"]["reference_nets"]
@@ -568,6 +661,10 @@ def to_toml(cfg, notes, board_path):
                 L.append(f"{kk} = {_tv(r[kk])}")
         if r.get("v_from"):
             L.append(f"# v taken from the {r['v_from']}")
+        if r.get("v_check"):
+            L.append(f"# CHECK: {r['v_check']}")
+        if r.get("current_from"):
+            L.append(f"# current_a from {r['current_from']}: still an assumption")
         L.append("# ripple_pct = 3.0   # PDN target: V * ripple_pct / step_a; from the load's data sheet (its noise limit)")
         L.append("# step_a = 0.5")
         L.append('# assumed = ["step_a"]   # inputs above that are assumptions: a PDN verdict on them is at most a warning')
@@ -585,8 +682,17 @@ def to_toml(cfg, notes, board_path):
         sw = dr.get("switching")
         if sw:
             who = f"{sw['regulator']} ({sw['regulator_value']})" if sw.get("regulator") else "a buck regulator"
-            L.append(f'# switching = {{ fsw_khz = 0, vin = 0.0, source = "" }}   # {sw["inductor"]} ({sw["value"]}) is the '
-                     f"inductor of {who}: fsw and vin from its data sheet (ripple at the loads)")
+            fsw = sw.get("fsw_khz")
+            L.append(f'# switching = {{ fsw_khz = {fsw if fsw else 0:g}, vin = 0.0, source = "" }}   # {sw["inductor"]} ({sw["value"]}) is the '
+                     f"inductor of {who}: fsw and vin from its data sheet (ripple at the loads)"
+                     + (f"; {fsw:g} kHz is the part table's figure for {sw['regulator_value']} (kicad-happy), an assumption" if fsw else ""))
+        L.append("")
+    th = notes.get("thermal_drafts") or {}
+    if th:
+        L.append("# --- thermal: dissipations drafted from the schematic analysis; assumptions, check each part ---")
+        L.append("# [thermal.parts]")
+        for ref, t in sorted(th.items()):
+            L.append(f"# {ref} = {{ power_w = {t['power_w']:g} }}   # {t['why']}")
         L.append("")
     L += ["[engines]", 'dc = "openpcbsi"     # "kipi" needs [kipi] and [kipi.input] (see docs/config-reference.toml)',
           'pdn = "openpcbsi"', "cross_check = false", "",

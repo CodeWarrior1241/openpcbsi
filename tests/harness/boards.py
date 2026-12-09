@@ -848,6 +848,65 @@ def adi_test_board(out, w, h, vias=True):
     return b.save()
 
 
+def regulators_board(out, name="regs"):
+    """Rail voltages the board itself gives (feedback dividers, fixed-output parts) and one only a schematic gives.
+      U1 TPS54360 (Vref 0.8 V) -> SW_A -> L1 -> VOUT_A, divider R1 31.6k / R2 10k: 3.328 V; load U10
+      U2 AMS1117-3.3 (fixed) +12V -> VCC_IO: 3.3 V; load U11
+      U3 TPS54360 -> SW_B -> L2 -> +5V with the same divider: the name says 5 V, the divider 3.328 V; load U12
+      U4 XYZ123 (in no table) +12V -> VDD_AUX: no voltage on the board; load U13"""
+    b = Board(_p(out, name), layers=4, size=(80, 40))
+    b.plane("In1.Cu", "GND")
+    b.footprint("J2", "Conn_01x02", 3, 20, [
+        {"num": 1, "net": "+12V", "dx": 0, "dy": -1.27, "sx": 1.7, "kind": "pth", "drill": 1.0},
+        {"num": 2, "net": "GND", "dx": 0, "dy": 1.27, "sx": 1.7, "kind": "pth", "drill": 1.0}], fpid="Connector:Conn_01x02")
+
+    def ic(ref, value, x, y, pins):
+        b.footprint(ref, value, x, y, [{"num": i + 1, "net": net, "dx": -1.5 + i, "dy": 1.2, "sx": 0.5, "sy": 0.8, "func": fn,
+                                       "pintype": "power_in" if fn in ("VIN", "GND", "VDD") else "power_out" if fn in ("SW", "VOUT") else "input"}
+                                      for i, (net, fn) in enumerate(pins)], courtyard=(-2.2, -1.8, 2.2, 1.8))
+
+    def two(ref, value, x, y, a, c):
+        b.footprint(ref, value, x, y, [{"num": 1, "net": a, "dx": -0.5, "dy": 0, "sx": 0.6, "sy": 0.6},
+                                       {"num": 2, "net": c, "dx": 0.5, "dy": 0, "sx": 0.6, "sy": 0.6}],
+                    fpid="Resistor_SMD:R_0402_1005Metric" if ref.startswith("R") else
+                    "Capacitor_SMD:C_0402_1005Metric" if ref.startswith("C") else "Inductor_SMD:L_1210_3225Metric")
+
+    for k, (sw, fb, outn, y) in enumerate((("SW_A", "FB_A", "VOUT_A", 8), ("SW_B", "FB_B", "+5V", 30))):
+        u, l, rt, rb, c, ld = (f"U{1 + 2 * k}", f"L{1 + k}", f"R{1 + 2 * k}", f"R{2 + 2 * k}", f"C{1 + k}", f"U{10 + 2 * k}")
+        ic(u, "TPS54360BDDAR", 12, y, [("+12V", "VIN"), ("GND", "GND"), (sw, "SW"), (fb, "VFB")])
+        two(l, "4.7uH", 20, y, sw, outn)
+        two(rt, "31.6k", 26, y - 3, outn, fb)
+        two(rb, "10k", 30, y - 3, fb, "GND")
+        two(c, "22u", 26, y + 3, outn, "GND")
+        ic(ld, "MCU", 36, y, [(outn, "VDD"), ("GND", "GND"), (outn, "VDD"), ("SIG%d" % k, "IO")])
+    ic("U2", "AMS1117-3.3", 50, 8, [("+12V", "VIN"), ("GND", "GND"), ("VCC_IO", "VOUT")])
+    two("C3", "10u", 56, 11, "VCC_IO", "GND")
+    ic("U11", "MCU", 62, 8, [("VCC_IO", "VDD"), ("GND", "GND"), ("VCC_IO", "VDD"), ("SIG2", "IO")])
+    ic("U4", "XYZ123", 50, 30, [("+12V", "VIN"), ("GND", "GND"), ("VDD_AUX", "VOUT")])
+    two("C4", "10u", 56, 33, "VDD_AUX", "GND")
+    two("C5", "10u", 58, 33, "VDD_AUX", "GND")
+    ic("U13", "MCU", 62, 30, [("VDD_AUX", "VDD"), ("GND", "GND"), ("VDD_AUX", "VDD"), ("SIG3", "IO")])
+    return b.save()
+
+
+def plane_pair_board(out, name="cavity", w=60.0, h=40.0):
+    """A w x h mm four-layer board: GND on In1, +3V3 on In2 (one 1.13 mm core between them), a source U1 and a load
+    U2 at opposite corners joined to the planes by vias, no capacitors. Its plane resonances are the rectangular
+    cavity's modes."""
+    b = Board(_p(out, name), layers=4, size=(w, h))
+    b.plane("In1.Cu", "GND", margin=0.3)
+    b.plane("In2.Cu", "+3V3", margin=0.3)
+    for ref, x, y in (("U1", 5.0, 5.0), ("U2", w - 5.0, h - 5.0)):
+        b.footprint(ref, "IC", x, y, [{"num": 1, "net": "+3V3", "dx": -0.6, "dy": 0, "sx": 0.6, "sy": 0.6},
+                                      {"num": 2, "net": "GND", "dx": 0.6, "dy": 0, "sx": 0.6, "sy": 0.6}],
+                    courtyard=(-1.2, -0.8, 1.2, 0.8))
+        b.via(x - 0.6, y + 1.2, "+3V3")
+        b.track("F.Cu", [(x - 0.6, y), (x - 0.6, y + 1.2)], 0.3, "+3V3")
+        b.via(x + 0.6, y + 1.2, "GND")
+        b.track("F.Cu", [(x + 0.6, y), (x + 0.6, y + 1.2)], 0.3, "GND")
+    return b.save()
+
+
 KICAD6_BOARD = """(kicad_pcb (version 20221018) (generator pcbnew)
   (general (thickness 1.6))
   (paper "A4")
