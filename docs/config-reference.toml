@@ -159,11 +159,13 @@ points = 100
 cell_mm = 0.1
 
 # ---- thermal ----------------------------------------------------------------------------------
-[thermal]
+[thermal]                       # model and calibration: docs/thermal.md
 cell_mm = 1.0
 ambient_c = 25.0
-h_top = 10.0
-h_bot = 10.0
+h_top = 0.0                     # 0 = still air (convection + radiation at the solved temperature); > 0 = fixed W/m2K
+h_bot = 0.0
+emissivity = 0.9
+orientation = "horizontal"      # front side up; "horizontal_flipped" or "vertical"
 [thermal.parts]
 U1 = { power_w = 4.0, theta_jb = 4.0 }
 

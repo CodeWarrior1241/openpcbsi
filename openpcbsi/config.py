@@ -78,7 +78,11 @@ DEFAULTS = {
             "esl_nh": {"0201": 0.25, "0402": 0.35, "0603": 0.5, "0805": 0.6, "1206": 0.8, "1210": 0.9},
             "candidates": ["100n 0402", "1u 0402", "4.7u 0603", "10u 0603", "47u 0805"]},
     "dc": {"cell_mm": 0.1, "sigma": 5.8e7, "plating_um": 20.0},
-    "thermal": {"cell_mm": 1.0, "ambient_c": 25.0, "h_top": 10.0, "h_bot": 10.0, "parts": {}},
+    # h_top / h_bot: 0 = still air (natural convection + radiation at the solved temperature, calibrated:
+    # docs/thermal.md); a number above 0 = that fixed film coefficient, W/m2K. orientation: horizontal (front
+    # side up), horizontal_flipped or vertical.
+    "thermal": {"cell_mm": 1.0, "ambient_c": 25.0, "h_top": 0.0, "h_bot": 0.0, "emissivity": 0.9,
+                "orientation": "horizontal", "parts": {}},
     "crosstalk": {"classes": [], "victims": [], "max_spacing_mm": 0.6, "top": 30},
     "si": {"nets": [], "driver": {"r_ohm": 40.0, "rise_ps": 100.0, "v": 1.0}, "load_pf": 2.0},
     "channels": {},

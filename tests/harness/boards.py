@@ -829,6 +829,25 @@ def pad_shapes_board(out, name="pad_shapes"):
     return b.save()
 
 
+def adi_test_board(out, w, h, vias=True):
+    """ADI's uModule thermal test board as its datasheets describe it: 95 x 76 mm, 1.6 mm, four layers, 2 oz outer
+    and 1 oz inner copper. Every layer is a plane (ADI's demo boards are copper on all layers); the module at the
+    centre is one pad of its package size (w x h mm); with `vias`, a 1.27 mm grid of 0.3 mm vias under it."""
+    name = f"adi_{w:g}x{h:g}" + ("" if vias else "_novias")
+    b = Board(_p(out, name), layers=4, size=(95, 76), copper={"F.Cu": 0.070, "B.Cu": 0.070, "In1.Cu": 0.035, "In2.Cu": 0.035})
+    for lay in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"):
+        b.plane(lay, "GND", margin=0.3)
+    cx, cy = 47.5, 38.0
+    b.footprint("U1", "MODULE", cx, cy, [{"num": 1, "net": "GND", "dx": 0, "dy": 0, "sx": w, "sy": h}],
+                courtyard=(-w / 2, -h / 2, w / 2, h / 2))
+    if vias:
+        nx, ny = int(w / 1.27), int(h / 1.27)
+        for i in range(nx):
+            for j in range(ny):
+                b.via(cx - (nx - 1) * 0.635 + i * 1.27, cy - (ny - 1) * 0.635 + j * 1.27, "GND", drill=0.3, size=0.6)
+    return b.save()
+
+
 KICAD6_BOARD = """(kicad_pcb (version 20221018) (generator pcbnew)
   (general (thickness 1.6))
   (paper "A4")

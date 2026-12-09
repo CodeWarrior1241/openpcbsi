@@ -76,7 +76,8 @@ def thermal(parts, cfg, fields_of):
             lim, src = cfg.get("thermal", "tj_max_c") or DEFAULTS["tj_max_c"], "default (assumed)"
         p["tj_max_c"], p["tj_limit_source"] = lim, src
         if p["Tj_est_c"] > lim:
-            out.append(finding("thermal", "error", f"{p['ref']} Tj ~ {p['Tj_est_c']:.0f} C above {lim:g} C ({src}) at "
+            band = f" (+/- {p['Tj_band_c']:.0f} C, docs/thermal.md)" if p.get("Tj_band_c") else ""
+            out.append(finding("thermal", "error", f"{p['ref']} Tj ~ {p['Tj_est_c']:.0f} C{band} above {lim:g} C ({src}) at "
                                f"{p['power_w']} W, theta_jb {p.get('theta_jb')}", value=p["Tj_est_c"], limit=lim, unit="C",
                                part=p["ref"], x=p.get("x"), y=p.get("y")))
     return out

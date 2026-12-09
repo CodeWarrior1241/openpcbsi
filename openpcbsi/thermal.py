@@ -3,9 +3,15 @@
 One node per copper layer per square cell. In-plane: copper (fraction of the cell covered, from
 the raster) in parallel with the adjacent half-dielectrics (FR4 in-plane conductivity). Through
 the stack: dielectric conduction in parallel with the via barrels in the cell. Top and bottom
-surfaces lose heat to ambient through h (convection + linearised radiation). Heat sources: the
-parts' dissipation spread over their courtyards on their side, plus the I^2 R of each rail from
-the G10 DC solution. Junction estimate: Tj = T(board under the part) + P theta_jb."""
+surfaces lose heat to ambient through film coefficients. Heat sources: the parts' dissipation
+spread over their courtyards on their side, plus the I^2 R of each rail from the G10 DC solution.
+Junction estimate: Tj = T(board under the part) + P theta_jb.
+
+Film coefficients: by default the board is in still air, and each face's coefficient is natural
+convection plus radiation at that face's solved mean temperature, iterated (still_air()). A config
+that gives `h_top` and `h_bot` (W/m2K, above 0) uses those as fixed coefficients instead. The still-air
+model is calibrated against the measured thetaJA of 15 ADI uModules on ADI's 95 x 76 mm test board
+(docs/thermal.md, acceptance test #102); the result carries that uncertainty, +/- 15 % (1 sigma)."""
 import math
 
 import numpy as np
@@ -19,6 +25,23 @@ K_CU, K_FR4_IN, K_FR4_THRU = 390.0, 0.8, 0.3
 
 
 RHOC_CU, RHOC_FR4 = 3.45e6, 2.1e6     # volumetric heat capacity, J/m3K (copper; FR-4 laminate)
+SIGMA = 5.670e-8                       # Stefan-Boltzmann, W/m2K4
+UNCERTAINTY_PCT = 15.0                 # 1 sigma of the board-to-ambient resistance against ADI's measured thetaJA
+
+
+def still_air(t_surface, t_ambient, length_m, face, emissivity=0.9):
+    """Film coefficient (W/m2K) of a board face in still air: natural convection plus radiation to
+    surroundings at ambient. face: "up" (a hot face looking up: Nu = 0.54 Ra^1/4), "down" (looking down:
+    Nu = 0.27 Ra^1/4), both with L = area / perimeter; or "vertical" (Nu = 0.59 Ra^1/4, L = the height).
+    Air properties at the film temperature (Incropera's correlations)."""
+    dt = max(t_surface - t_ambient, 0.1)
+    tf = (t_surface + t_ambient) / 2 + 273.15
+    nu = 1.5e-5 * (tf / 300.0) ** 1.75          # kinematic viscosity, m2/s
+    k = 0.0263 * (tf / 300.0) ** 0.8            # conductivity, W/mK
+    ra = 9.81 / tf * dt * length_m ** 3 / (nu * nu / 0.71)
+    c = {"up": 0.54, "down": 0.27, "vertical": 0.59}[face]
+    a, b = t_surface + 273.15, t_ambient + 273.15
+    return c * ra ** 0.25 * k / length_m + emissivity * SIGMA * (a + b) * (a * a + b * b)
 
 
 def _inside(ctx):
@@ -200,18 +223,22 @@ def run(ctx, cache_dir, out_dir, log=print, dc=None):
                 if 0 <= ii < ny and 0 <= jj < nx:
                     heat[na[1], ii, jj] += P
                     joule += P
-    T = solve(ctx, mesh, heat, p["h_top"], p["h_bot"], p["ambient_c"])
+    T, films = solve_films(ctx, mesh, heat, p)
     rows = []
     for ref, spec, l, m in parts:
         tb = float(np.nanmax(T[l][m]))
+        tm = float(np.nanmean(T[l][m]))
         tj = tb + spec["power_w"] * spec.get("theta_jb", 0.0)
         fp = b.fps.get(ref, {})
-        rows.append({"ref": ref, "power_w": spec["power_w"], "T_board_c": round(tb, 1),
-                     "theta_jb": spec.get("theta_jb"), "Tj_est_c": round(tj, 1), "x": fp.get("x"), "y": fp.get("y")})
+        band = UNCERTAINTY_PCT / 100.0 * max(tj - p["ambient_c"], 0.0)      # on the rise above ambient
+        rows.append({"ref": ref, "power_w": spec["power_w"], "T_board_c": round(tb, 1), "T_board_mean_c": round(tm, 2),
+                     "theta_jb": spec.get("theta_jb"), "Tj_est_c": round(tj, 1), "Tj_band_c": round(band, 1),
+                     "x": fp.get("x"), "y": fp.get("y")})
         log(f"  {ref:5s} {spec['power_w']:5.2f} W  board under part {tb:6.1f} C  Tj ~ {tj:6.1f} C")
     tot = float(heat.sum())
     log(f"  total {tot:.2f} W (of which I^2R of the rails {joule:.3f} W); board max {np.nanmax(T):.1f} C, "
-        f"mean top {np.nanmean(T[0]):.1f} C at h = {p['h_top']}/{p['h_bot']} W/m2K, {p['ambient_c']} C ambient")
+        f"mean top {np.nanmean(T[0]):.1f} C at h = {films['h_top']:.1f}/{films['h_bot']:.1f} W/m2K ({films['model']}), "
+        f"{p['ambient_c']} C ambient; +/- {UNCERTAINTY_PCT:.0f} % on the rise (docs/thermal.md)")
     img = None
     try:
         from . import report
@@ -219,10 +246,73 @@ def run(ctx, cache_dir, out_dir, log=print, dc=None):
     except Exception as e:
         log(f"  (no image: {e})")
     return {"rule": "thermal", "spec": "G13", "title": "Board temperature", "validation": _status(cache_dir),
-            "params": p, "parts": rows, "total_w": round(tot, 3), "joule_w": round(joule, 4),
+            "params": p, "films": films, "uncertainty_pct": UNCERTAINTY_PCT,
+            "calibration": "still-air films against the measured thetaJA of 15 ADI uModules (docs/thermal.md)",
+            "parts": rows, "total_w": round(tot, 3), "joule_w": round(joule, 4),
             "T_max_c": round(float(np.nanmax(T)), 2), "T_mean_top_c": round(float(np.nanmean(T[0])), 2),
             "image": img, "metrics": {r["ref"]: {"Tj_est_c": r["Tj_est_c"], "T_board_c": r["T_board_c"]} for r in rows},
             "findings": _judge(rows, ctx), "summary": {"T_max_c": round(float(np.nanmax(T)), 1)}}
+
+
+def _cg(A, b, x0, M):
+    """Conjugate gradients, relative tolerance 1e-10: SciPy 1.12 and later name it rtol, earlier ones tol."""
+    try:
+        return spla.cg(A, b, x0=x0, rtol=1e-10, maxiter=20000, M=M)
+    except TypeError:
+        return spla.cg(A, b, x0=x0, tol=1e-10, maxiter=20000, M=M)
+
+
+def solve_films(ctx, mesh, heat, p):
+    """Solve with the configured films: fixed `h_top`/`h_bot` when both are above 0, else still air at the
+    solved face temperatures (still_air(), damped fixed-point iteration). Returns (T, films)."""
+    amb = p["ambient_c"]
+    if p.get("h_top", 0) and p.get("h_bot", 0):
+        return solve(ctx, mesh, heat, p["h_top"], p["h_bot"], amb), \
+            {"model": "fixed", "h_top": float(p["h_top"]), "h_bot": float(p["h_bot"])}
+    board = mesh["board"]
+    cs = mesh["cs"] * 1e-3
+    area = float(board.sum()) * cs * cs
+    edges = (np.count_nonzero(board[:, 1:] != board[:, :-1]) + np.count_nonzero(board[1:, :] != board[:-1, :])
+             + 2 * (board[:, 0].sum() + board[0, :].sum()))
+    orient = p.get("orientation", "horizontal")
+    if orient == "vertical":
+        faces = ("vertical", "vertical")
+        length = float(np.any(board, axis=1).sum()) * cs            # the board's height as it stands
+    else:
+        faces = ("up", "down") if orient != "horizontal_flipped" else ("down", "up")
+        length = area / max(float(edges) * cs, 1e-9)
+    eps = p.get("emissivity", 0.9)
+    # the conduction matrix once; each iteration only changes the film terms on its diagonal, solved by
+    # conjugate gradients from the previous temperatures
+    L = mesh["frac"].shape[0]
+    A0, idx, _ = assemble(ctx.b.stack, ctx.b.vias, mesh, 0.0, 0.0)
+    top, bot = idx[0][board], idx[L - 1][board]
+    q = np.zeros(A0.shape[0])
+    for l in range(L):
+        q[idx[l][board]] += heat[l][board]
+    a = cs * cs
+    tt = tb = amb + 20.0
+    x = None
+    for it in range(40):
+        ht = still_air(tt, amb, length, faces[0], eps)
+        hb = still_air(tb, amb, length, faces[1], eps)
+        d = np.zeros(A0.shape[0])
+        d[top] += ht * a
+        d[bot] += hb * a
+        A = (A0 + sp.diags(d)).tocsr()
+        rhs = q + d * amb
+        x, info = _cg(A, rhs, x, sp.diags(1.0 / A.diagonal()))
+        if info != 0:
+            x = spla.spsolve(A.tocsc(), rhs)
+        nt, nb = float(x[top].mean()), float(x[bot].mean())
+        if max(abs(nt - tt), abs(nb - tb)) < 0.01:
+            break
+        tt, tb = nt, nb
+    T = np.full(mesh["frac"].shape, np.nan)
+    for l in range(L):
+        T[l][board] = x[idx[l][board]]
+    return T, {"model": f"still air ({orient}, emissivity {eps:g})", "h_top": round(ht, 2), "h_bot": round(hb, 2),
+               "length_mm": round(length * 1e3, 1), "iterations": it + 1}
 
 
 def _judge(rows, ctx):

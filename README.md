@@ -45,7 +45,9 @@ measurements.
   inductance are in `openpcbsi/connectors.toml`, and `init` names one when a rail's load matches it.
   A buck regulator's ripple at the loads is judged against the rail's noise limit. Inputs marked as
   assumed give warnings, not fails. These apply with either PDN engine (openpcbsi's or KiPI).
-- **Thermal**: a 2.5D board temperature map from part dissipation and I²R heating.
+- **Thermal**: a 2.5D board temperature map from part dissipation and I²R heating, in still air (convection
+  and radiation), calibrated against the measured θJA of 15 ADI µModules: results carry ±15 % (1σ) on the
+  temperature rise ([docs/thermal.md](docs/thermal.md)).
 - **EMC**: a ranked list of likely radiators, for review.
 - **Layout quality** (rankings, after RealPCB's grader): each IC supply pin's decoupling loop and
   whether its capacitor is wired to it directly, regulator input and capacitor loops, switch-node
@@ -127,6 +129,8 @@ warnings (one of them needs a longer time cap).
 - Optional: [kicad-python](https://pypi.org/project/kicad-python/) (`kipy`) in its own environment,
   for `evaluate --live`. Point `OPENPCBSI_KIPY_PYTHON` at that environment's Python.
 
+Tested on Linux (x86-64); Windows and macOS are untested.
+
 Run openpcbsi from the repository root, or install it with `pip install .` to get an `openpcbsi`
 command; an installed copy finds the parsers through `OPENPCBSI_DEPS` (a `deps/` folder set up by
 `deps/setup_parsers.sh`).
@@ -150,7 +154,6 @@ input reports `blocked` and says which:
 |---|---|
 | #85 (KiCad 10.99 files) | `OPENPCBSI_KICAD_CLI` or `BACKPLANE_KICAD_CLI`: a `kicad-cli` that opens 10.99 files |
 | #32 (live board) | `OPENPCBSI_KIPY_PYTHON`: a Python with kicad-python (`kipy`) |
-| #36 (packaging) | Windows and macOS runners for those platforms; on Linux the install itself is checked |
 | `--slow` 3D tests | `OPENPCBSI_OPENEMS_PYTHON`: a Python with openEMS and CSXCAD |
 | #50, #80 (reference corpus, `--slow`) | `python3 tests/harness/corpus.py build` first (about an hour), which fetches the open boards from GitHub at their pinned commits and reads KiCad's demo boards from `KICAD_DEMOS` (default `/usr/share/kicad/demos`). Run `python3 -m openpcbsi correlate --fetch` before it, or the measured Antmicro board is skipped. The private boards (`OPENPCBSI_PILOT_BOARD`, `OPENPCBSI_AU7P_BACKPLANE_BOARD`) are skipped when unset. A `SNAPSHOT_VERSION` change needs the corpus built again. |
 | #98 (`--slow`) | network: RealPCB's public boards, fetched from GitHub at a pinned commit into the cache |

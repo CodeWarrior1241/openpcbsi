@@ -315,7 +315,13 @@ def write_html(report, out_dir, images, zcharts):
         r = c["thermal"]
         H.append(f"<h2>G13 thermal <span class=chip>{r['validation']}</span></h2>")
         H.append(f"<p>Total {r['total_w']} W ({r['joule_w']} W I²R of the rails). Board maximum {r['T_max_c']} C.</p>")
-        H.append(_t(r["parts"], ["ref", "power_w", "T_board_c", "theta_jb", "Tj_est_c"], num=("power_w", "T_board_c", "theta_jb", "Tj_est_c")))
+        fl = r.get("films") or {}
+        if fl:
+            H.append(f"<p class=muted>Air: {html.escape(str(fl.get('model')))}, film coefficients {fl.get('h_top')} / "
+                     f"{fl.get('h_bot')} W/m²K (top / bottom). Temperature rises carry ±{r.get('uncertainty_pct', 15):g} % "
+                     f"(1σ): {html.escape(str(r.get('calibration', '')))}.</p>")
+        H.append(_t(r["parts"], ["ref", "power_w", "T_board_c", "theta_jb", "Tj_est_c", "Tj_band_c"],
+                    num=("power_w", "T_board_c", "theta_jb", "Tj_est_c", "Tj_band_c")))
         if r.get("image"):
             H.append(f"<img src='{html.escape(str(r['image']), quote=True)}' alt='temperature map' loading=lazy style='max-width:560px'>")
     for key in ("vias", "si", "emc"):

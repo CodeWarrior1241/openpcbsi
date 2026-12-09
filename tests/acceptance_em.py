@@ -382,7 +382,7 @@ def t_no_user_paths():
 
 # ---- 7. what made the revision D regions fail -------------------------------------------------------
 def t_em_mesh_cost():
-    """3D mesh and cost: no two mesh lines closer than 5 um after mirroring about a pair; a run predicted to take too long or to stop on the step limit is refused before solving"""
+    """3D mesh and cost: no two mesh lines closer than 5 um after mirroring about a pair; a run predicted to take too long is refused before solving"""
     sys.path.insert(0, os.path.dirname(HERE))
     from openpcbsi import region3d as r3
     # a pair centre that is not on the 1 nm grid: mirroring rounded lines must not leave two lines 1 nm apart
