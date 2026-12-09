@@ -280,7 +280,11 @@ def t_em_grid_reuse_openems():
     d = out_dir("reuse_openems")
     b = boards.line(d, "line", w=0.22)
     env = {"OPENPCBSI_RUNS": os.path.join(d, "runs")}
-    spec = {"name": "line", "nets": ["LINE0"], "box": [8, 6, 32, 14], "fmax_ghz": 10}
+    # the smallest region the pre-flight accepts round the line: 4 mm of it, 2.6 mm each side (the absorbing
+    # boundary's clearance). This test is about reusing a solved grid, not about the line; the region is about a
+    # third of the cost of a 24 x 8 mm one (pre-flight estimate 0.27 h against 0.91 h). It is too short for an
+    # in-box TDR window, so the two grids are compared on the transmission at the link's Nyquist, which it names
+    spec = {"name": "line", "nets": ["LINE0"], "box": [18, 7.4, 22, 12.6], "fmax_ghz": 10, "nyquist_ghz": 5}
     t = time.time()
     rc, so, se, r1, _ = region(b, spec, env=env)
     t1 = time.time() - t
