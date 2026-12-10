@@ -54,6 +54,11 @@ def _name(*parts):
     return "_".join(safe_name(p) for p in parts)
 
 
+def _natural(s):
+    """Sort key that puts C2 before C10 and pad 2 before pad 10."""
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", str(s))]
+
+
 def _bbox(pts, clear=CLEAR):
     """The features' bounding box grown by `clear` (pads: their size counted)."""
     x0 = min(p[0] - p[2] / 2 for p in pts) - clear
@@ -72,8 +77,9 @@ def plan(ctx, report, fast_ghz=3.0, fit=True, log=None):
     pair = lambda n: [x for x in (n, ctx.partner.get(n)) if x]
     # series capacitors (AC coupling) between fast nets
     seen = set()
-    for ref, pads in b.pads_by_ref.items():
-        pads = [p for p in pads if p["net"]]
+    refs_sorted = sorted(b.pads_by_ref, key=_natural)   # the picks below must not depend on the reader's order
+    for ref in refs_sorted:
+        pads = sorted((p for p in b.pads_by_ref[ref] if p["net"]), key=lambda p: _natural(p.get("num", "")))
         if len(pads) != 2 or not re.match(r"C\d", ref) or b.fps[ref].get("dnp"):
             continue
         a, c = pads[0]["net"], pads[1]["net"]
@@ -83,7 +89,8 @@ def plan(ctx, report, fast_ghz=3.0, fit=True, log=None):
         if key in seen:
             continue
         seen.add(key)
-        others = [r for r, ps in b.pads_by_ref.items() if r != ref and len(ps) == 2 and {q["net"] for q in ps} <= set(key)]
+        others = [r for r in refs_sorted if r != ref and len(b.pads_by_ref[r]) == 2
+                  and {q["net"] for q in b.pads_by_ref[r]} <= set(key)]
         refs = [ref] + others[:1]
         pts = [(p["x"], p["y"], p["sx"], p["sy"]) for r in refs for p in b.pads_by_ref[r]]
         job = {"kind": "series_cap", "name": _name("cap", ref), "nets": list(key), "parts": refs,
@@ -96,7 +103,9 @@ def plan(ctx, report, fast_ghz=3.0, fit=True, log=None):
         jobs.append(job)
     # layer changes on fast nets
     seen = set()
-    for k in range(len(b.vias["x"])):
+    order = sorted(range(len(b.vias["x"])), key=lambda q: (_natural(b.net_names[int(b.vias["net"][q])]),
+                                                           float(b.vias["x"][q]), float(b.vias["y"][q])))
+    for k in order:
         net = b.net_names[int(b.vias["net"][k])]
         if net not in fast:
             continue
@@ -106,7 +115,7 @@ def plan(ctx, report, fast_ghz=3.0, fit=True, log=None):
         seen.add(key)
         x, y = float(b.vias["x"][k]), float(b.vias["y"][k])
         vs = [(float(b.vias["x"][q]), float(b.vias["y"][q]), float(b.vias["d"][q]), float(b.vias["d"][q]))
-              for q in range(len(b.vias["x"])) if b.net_names[int(b.vias["net"][q])] in key]
+              for q in order if b.net_names[int(b.vias["net"][q])] in key]
         job = {"kind": "layer_change", "name": _name("via", net), "nets": list(key)}
         have = _return_vias(ctx, vs)
         if have:
@@ -129,7 +138,7 @@ def plan(ctx, report, fast_ghz=3.0, fit=True, log=None):
         if rule["rule"] != "split_crossing":
             continue
         done = set()
-        for f in rule["findings"]:
+        for f in sorted(rule["findings"], key=lambda q: (_natural(q["net"]), q["x"], q["y"])):
             if f["severity"] != "error" or f["net"] in done:
                 continue
             done |= set(pair(f["net"]))
@@ -138,10 +147,10 @@ def plan(ctx, report, fast_ghz=3.0, fit=True, log=None):
                          "variant": {"name": "solid reference", "fill_layer": f.get("ref_layer"), "fill_box": _box(f["x"], f["y"], 1.0)}})
             break
     # connector launches
-    for ref, f in b.fps.items():
+    for ref in sorted(b.fps, key=_natural):
         if not re.match(r"(J|P|CN|CON)\d", ref):
             continue
-        hits = [p for p in b.pads_by_ref[ref] if p["net"] in fast]
+        hits = sorted((p for p in b.pads_by_ref.get(ref, []) if p["net"] in fast), key=lambda p: _natural(p.get("num", "")))
         if hits:
             p = hits[0]
             jobs.append({"kind": "connector", "name": _name("launch", ref, p["net"]), "nets": pair(p["net"]), "box": _box(p["x"], p["y"]),

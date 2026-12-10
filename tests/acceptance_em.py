@@ -96,7 +96,7 @@ def job(ev, kind):
 
 # ---- 1. names ------------------------------------------------------------------------------------
 def t_em_names():
-    """Automatic 3D regions on a multi-sheet design: hierarchical and '../' net names give safe job files and run folders"""
+    """Automatic 3D regions on a multi-sheet design: hierarchical and '../' net names give safe job files and run folders, and the plan does not depend on the reader's order"""
     from openpcbsi.si import inside, safe_name
     d = out_dir("names")
     notes = []
@@ -121,6 +121,20 @@ def t_em_names():
         need(res is not None, f"{name}: region failed (rc {rc}): {(se or so)[-400:]}")
         need(os.path.realpath(path).startswith(os.path.realpath(os.path.join(runs, "em")) + os.sep),
              f"{name}: region result {path} outside {runs}/em")
+    # the plan does not depend on the order the reader lists parts, pads and vias in
+    from openpcbsi import run as runmod, emplan
+    hb = boards_em.hier_lane(d, "order", prefix="/serdes/")
+    plans = []
+    for flip in (False, True):
+        _, _, ctx = runmod.load(hb)
+        if flip:
+            B = ctx.b
+            B.pads_by_ref = {r: list(reversed(ps)) for r, ps in reversed(list(B.pads_by_ref.items()))}
+            B.fps = dict(reversed(list(B.fps.items())))
+            B.vias = {k: v[::-1] for k, v in B.vias.items()}
+        plans.append(sorted(j["name"] for j in emplan.plan(ctx, {"checks": {}}, fit=False)))
+    need(plans[0] and plans[0] == plans[1], f"plan changes with the reader's order: {plans[0]} vs {plans[1]}")
+    notes.append(f"same plan in reversed order {plans[0]}")
     # nothing was written where a '../' would have led
     for k in range(1, 7):
         up = os.path.join(d, *([".."] * k), "ESC3")
