@@ -955,12 +955,17 @@ if __name__ == "__main__":
     print(len(s["tracks"]), "tracks", len(s["vias"]), "vias", len(s["zones"]), "zones", len(s["pads"]), "pads")
 
 
+# the second reading's own version: a change to openpcbsi.parse.kicadfiles bumps it, so that a cached comparison made
+# by an older second reader is not reused (2: blocks inside quoted strings, such as "(pad ...)" in a description)
+CROSSCHECK_VERSION = 2
+
+
 def cross_check(snap, cache_dir):
     """The board read again by an independent parser (KiCadFiles) and compared with `snap` on the
     fields that parser reads (openpcbsi.parse.kicadfiles). Cached by the board's SHA-256.
     Returns {"reader", "compared", "problems", "not_cross_checked"}."""
     sha = snap["sha256"]
-    cp = os.path.join(cache_dir, f"crosscheck_{sha[:16]}_v{SNAPSHOT_VERSION}_{snap.get('cache_tag', 'x')}.json")
+    cp = os.path.join(cache_dir, f"crosscheck_{sha[:16]}_v{SNAPSHOT_VERSION}_x{CROSSCHECK_VERSION}_{snap.get('cache_tag', 'x')}.json")
     if os.path.exists(cp):
         try:
             return json.load(open(cp))

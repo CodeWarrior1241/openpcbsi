@@ -3286,6 +3286,28 @@ def t106_coupons():
               f"{single['Z0']:.1f} < Zeven {pair['Zeven']:.1f}); readers agree; {fab_note}")
 
 
+@case(107, "Second reader and quoted text: a footprint description holding \"(pad ...)\" or \"(net ...)\", or a string ending in a backslash, is text, not a block; each pad keeps its own net in both readers (a back-side header turned 90 degrees, as on the board that showed it), and a cross-check made by an older second reader is not reused")
+def t107_quoted_text():
+    d = out_dir("t107")
+    sys.path.insert(0, ROOT)
+    from openpcbsi.parse import kicadfiles as K
+    from openpcbsi import run as runmod, snapshot as S
+    b = boards.quoted_text_board(d)
+    text = open(b).read()
+    need("(pad centres" in text and '\\\\"' in text, "the fixture lacks its quoted text")
+    rn = K.raw_nets(text)
+    need(rn["pads"] == [["SIG_A", "SIG_B", "GND"], ["SIG_A", "GND"]], f"pad nets from the file text: {rn['pads']}")
+    o = K.extract(b)
+    got = sorted((p["ref"], p["num"], p["net"]) for p in o["pads"])
+    need(got == [("J1", "1", "SIG_A"), ("J1", "2", "SIG_B"), ("J1", "3", "GND"), ("J2", "1", "SIG_A"), ("J2", "2", "GND")],
+         f"second reader's pads: {got}")
+    bb, cfg, ctx = runmod.load(b)
+    x = S.cross_check(bb.snap, runmod.CACHE)
+    need(not x.get("error") and x["n_problems"] == 0 and x["compared"].get("pads") == 5, f"cross-check: {x}")
+    need(f"_x{S.CROSSCHECK_VERSION}_" in "".join(os.listdir(runmod.CACHE)), "the cross-check cache is not keyed by the second reader's version")
+    return ok(f"pad nets {rn['pads']}; cross-check: {x['compared']}, no differences")
+
+
 @case(80,"Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)
 def t80_built_boards():
     sys.path.insert(0, os.path.join(ROOT, "tests", "harness"))

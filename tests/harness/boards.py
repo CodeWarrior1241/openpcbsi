@@ -1093,3 +1093,18 @@ def thieving_board(out, name="thieving"):
     with open(b.path.replace(".kicad_pcb", ".openpcbsi.toml"), "w") as f:
         f.write('[board]\nreference_nets = ["GND"]\n[classes.rf]\npatterns = ["RF0"]\nz_se = 50.0\n')
     return b.path
+
+
+def quoted_text_board(out, name="quoted_text"):
+    """Footprints whose descriptions hold s-expression-like text: J1's says "(pad centres 6.80mm from the edge)" and
+    "(net \"X\")", J2's ends in a backslash (written as an escaped one). J1 is on the back, turned 90 degrees, as the
+    header that showed the second reader's mistake. Pads: J1 1 SIG_A, 2 SIG_B, 3 GND; J2 1 SIG_A, 2 GND."""
+    b = Board(_p(out, name), layers=2, size=(40, 20))
+    b.footprint("J1", "hdr", 15, 10, [{"num": n, "net": net, "dx": dx, "dy": 0, "sx": 1.27, "sy": 3.18}
+                                      for n, net, dx in ((1, "SIG_A", -2.54), (2, "SIG_B", 0.0), (3, "GND", 2.54))],
+                side="B", descr='Header (pad centres 6.80mm from the edge) (net "X") (pad "9" smd rect)')
+    b.footprint("J2", "hdr", 28, 10, [{"num": n, "net": net, "dx": dx, "dy": 0, "sx": 1.0, "sy": 1.5}
+                                      for n, net, dx in ((1, "SIG_A", -1.27), (2, "GND", 1.27))], descr="path C:\\")
+    b.track("F.Cu", [(10, 4), (30, 4)], 0.2, "SIG_B")
+    b.save()
+    return b.path

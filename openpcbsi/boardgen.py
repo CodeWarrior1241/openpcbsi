@@ -254,7 +254,8 @@ class Board:
                     side="F" if layer == "F.Cu" else "B")
         return name + "_P", name + "_N"
 
-    def footprint(self, ref, value, x, y, pads, fields=None, courtyard=None, side="F", fpid=None, fab=None, model=None, ref_at=None):
+    def footprint(self, ref, value, x, y, pads, fields=None, courtyard=None, side="F", fpid=None, fab=None, model=None, ref_at=None,
+                  descr=None):
         """pads: list of dicts {num, net, dx, dy, sx, sy, kind: smd|pth|npth, drill, drill_y (an oblong hole), shape: rect|circle|custom, pintype,
         func, mask, prims, only, paste_margin}. `mask` (mm) opens the solder mask and the paste over an SMD pad,
         grown by that margin. A custom pad has an anchor of sx x sy and `prims`, rectangles (x0, y0, x1, y1)
@@ -266,6 +267,8 @@ class Board:
         fp = pcbnew.FOOTPRINT(self.b)
         fp.SetReference(ref)
         fp.SetValue(value)
+        if descr:
+            fp.SetLibDescription(descr)
         if fpid:
             lib, _, name = fpid.partition(":")
             fp.SetFPID(pcbnew.LIB_ID(lib, name))

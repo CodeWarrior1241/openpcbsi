@@ -26,33 +26,60 @@ NOT_CROSS_CHECKED = ("pad and via copper layers", "custom-pad primitives", "mask
 NET_RE = None
 
 
-def _blocks(text, start, end, head):
-    """Top-level `(head ...)` blocks between start and end, in file order: (from, to) offsets."""
-    out, i = [], start
-    key = "(" + head
+_SPECIAL = None
+
+
+def _skip_string(text, k):
+    """Offset of the quote that closes the string opened at text[k] (a quote after an even run of
+    backslashes)."""
+    j = k + 1
     while True:
-        i = text.find(key, i, end)
-        if i < 0:
+        j = text.index('"', j)
+        n, m = 0, j - 1
+        while text[m] == "\\":
+            n += 1
+            m -= 1
+        if n % 2 == 0:
+            return j
+        j += 1
+
+
+def _kids(text, a, b):
+    """The direct children `(head ...)` of the range text[a:b] (the inside of a block, or the whole file), as
+    (head, from, to). Quoted strings are skipped, so a description or text that contains "(pad ...)" or
+    "(net ...)" is not taken for a block."""
+    import re
+    global _SPECIAL
+    if _SPECIAL is None:
+        _SPECIAL = (re.compile(r'["()]'), re.compile(r'\(([^\s()"]+)'))
+    special, head_rx = _SPECIAL
+    out, depth, open_at, pos = [], 0, None, a
+    while True:
+        m = special.search(text, pos, b)
+        if not m:
             return out
-        if text[i + len(key)] not in " \n\t)":
-            i += 1
+        k = m.start()
+        c = text[k]
+        if c == '"':
+            pos = _skip_string(text, k) + 1
             continue
-        depth, j = 0, i
-        while j < end:
-            c = text[j]
-            if c == '"':
-                j = text.index('"', j + 1)
-                while text[j - 1] == "\\":
-                    j = text.index('"', j + 1)
-            elif c == "(":
-                depth += 1
-            elif c == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            j += 1
-        out.append((i, j + 1))
-        i = j + 1
+        if c == "(":
+            if depth == 0:
+                open_at = k
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                hm = head_rx.match(text, open_at)
+                out.append((hm.group(1) if hm else "", open_at, k + 1))
+            elif depth < 0:
+                return out
+        pos = k + 1
+
+
+def _blocks(text, start, end, head):
+    """The direct children `(head ...)` of the range text[start:end], in file order: (from, to) offsets."""
+    return [(fa, fb) for h, fa, fb in _kids(text, start, end) if h == head]
 
 
 def raw_nets(text):
@@ -67,7 +94,7 @@ def raw_nets(text):
         while k < b:
             c = text[k]
             if c == '"':
-                k = text.index('"', k + 1)
+                k = _skip_string(text, k)
             elif c == "(":
                 depth += 1
                 if depth == 1:
@@ -79,7 +106,8 @@ def raw_nets(text):
             k += 1
         return ""
     root = _blocks(text, 0, len(text), "kicad_pcb")[0]
-    tops = {h: _blocks(text, root[0] + 1, root[1] - 1, h) for h in ("segment", "arc", "via", "footprint", "zone")}
+    kids = _kids(text, root[0] + 1, root[1] - 1)
+    tops = {h: [(fa, fb) for hh, fa, fb in kids if hh == h] for h in ("segment", "arc", "via", "footprint", "zone")}
     # zones defined inside footprints are not the board's (KiCadFiles reads only the board's)
     import bisect
     starts = [a for a, _ in tops["footprint"]]
@@ -98,9 +126,7 @@ def _children(text, a, b):
     while k < b - 1:
         c = text[k]
         if c == '"':
-            k = text.index('"', k + 1)
-            while text[k - 1] == "\\":
-                k = text.index('"', k + 1)
+            k = _skip_string(text, k)
         elif c == "(":
             depth += 1
             if depth == 1:
