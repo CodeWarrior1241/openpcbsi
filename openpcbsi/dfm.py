@@ -31,6 +31,8 @@ the exit code, unless `[dfm.judge]` gives a limit and says where it comes from.
 
   MF1  acid_trap      acute corners in copper of one net, thinnest track first
   MF21 copper         copper share of each layer and of each pair of layers about the centre
+  MF26 copper_density local copper share, empty areas, isolated plated features, local pair balance,
+                      copper without a net beside controlled nets, where thieving could go (thieving.py)
   MF7  reflow         how far each part's modelled peak lies from the board median, with its range
   MF8  chips          modelled time between the two joints of a chip melting, with the land geometry
 
@@ -58,20 +60,22 @@ from .drc import finding, result
 
 SCHEMA = "openpcbsi-dfm/2"
 GROUPS = {"audit": ["rule_audit"], "service": ["service"], "output": ["output_match"],
-          "copper": ["fab_track", "fab_space", "same_net_gap", "acid_trap", "copper"],
+          "copper": ["fab_track", "fab_space", "same_net_gap", "acid_trap", "copper", "copper_density"],
           "drill": ["fab_drill"], "mask": ["mask_web", "mask_exposed", "via_pad"], "paste": ["paste"], "silk": ["silk"],
           "parts": ["footprint", "part_spacing", "part_edge", "assembly", "thermal_relief"], "reflow": ["reflow"], "chips": ["chips"]}
 REQ = {"rule_audit": "MF19", "output_match": "MF20", "fab_track": "MF3", "fab_space": "MF12", "same_net_gap": "MF2",
        "fab_drill": "MF13", "mask_web": "MF4", "mask_exposed": "MF5", "via_pad": "MF14", "paste": "MF15", "footprint": "MF16",
        "part_spacing": "MF17", "assembly": "MF18", "acid_trap": "MF1", "copper": "MF21", "reflow": "MF7", "chips": "MF8",
-       "service": "MF22", "silk": "MF23", "part_edge": "MF24", "thermal_relief": "MF25"}
-RANKINGS = ("acid_trap", "copper", "reflow", "chips", "thermal_relief")
+       "service": "MF22", "silk": "MF23", "part_edge": "MF24", "thermal_relief": "MF25", "copper_density": "MF26"}
+RANKINGS = ("acid_trap", "copper", "copper_density", "reflow", "chips", "thermal_relief")
 ORDER = ["rule_audit", "service", "output_match", "fab_track", "fab_space", "same_net_gap", "fab_drill", "mask_web", "mask_exposed", "via_pad",
-         "paste", "silk", "footprint", "part_spacing", "part_edge", "assembly", "acid_trap", "copper", "thermal_relief", "reflow", "chips"]
+         "paste", "silk", "footprint", "part_spacing", "part_edge", "assembly", "acid_trap", "copper", "copper_density", "thermal_relief",
+         "reflow", "chips"]
 NOT_CHECKED = [
     "what the fabricator's CAM does to the files: etch compensation, changes to mask openings, panelisation",
     "the etched cross-section (etch factor) and finished track width (the published tolerance is recorded, not judged)",
-    "copper balance and warpage against a limit (no published figure; the copper shares are listed)",
+    "copper balance, warpage and plating uniformity against a limit (no published figure; the copper shares, local density and "
+    "thieving areas are listed)",
     "part height, shadowing in reflow and the second pass of a double-sided board (KiCad carries no part heights)",
     "a land pattern against its part's data sheet (only two-pad chips, against the nominal body of their EIA size)",
     "stencil aperture shapes and paste volume beyond the IPC-7525 ratios",
@@ -2567,6 +2571,60 @@ def rank_copper(ctx):
             "summary": {"largest_pair_difference_pct": max((r["difference_pct"] for r in rows), default=0.0)}}
 
 
+def _density_html(r, e):
+    """The MF26 section of dfm.html."""
+    p = r["params"]
+    H = ["<h2>Ranking: local copper density and copper thieving (MF26)</h2>"
+         f"<p class=mut>Copper share in a {p['window_mm']:g} mm window around each point (grid {p['cell_mm'] * 1000:g} um). No fabricator "
+         "in the profile publishes a limit for plating or etch uniformity; isolated features plate thicker than features in dense copper, "
+         "and a pair of layers with uneven copper bends the board. Open for thieving: at least "
+         f"{p['clear_mm']:g} mm from copper and holes, {p['edge_mm']:g} mm from the edge, {p['keepout_h']:g} dielectric heights (at least "
+         f"{p['keepout_min_mm']:g} mm) from the {p['sensitive_nets']} impedance-controlled and fast nets, outside rule areas. 'After' assumes "
+         f"{p['dot_mm']:g} mm squares at {p['dot_mm'] + p['gap_mm']:g} mm pitch ({p['fill_pct']:g} % copper) in every open place.</p>",
+         "<div class=wrap><table><tr><th>Layer</th><th class=n>share (%)</th><th class=n>local min / p5 / median / max (%)</th>"
+         f"<th class=n>below {p['list_below_pct']:g} % (% of board)</th><th class=n>largest empty circle r (mm)</th><th>at x, y</th>"
+         "<th class=n>open for thieving (mm2, %)</th><th class=n>local min after (%)</th><th class=n>copper without a net (islands, mm2)</th></tr>"]
+    for x in r["rows"]:
+        H.append(f"<tr><td>{e(x['layer'])}</td><td class=n>{x['share_pct']}</td><td class=n>{x['local_min_pct']} / {x['local_p5_pct']} / "
+                 f"{x['local_median_pct']} / {x['local_max_pct']}</td><td class=n>{x['sparse_area_pct']}</td><td class=n>{x['empty_radius_mm']}</td>"
+                 f"<td>{x['empty_x']:.1f}, {x['empty_y']:.1f}</td><td class=n>{x['candidate_mm2']}, {x['candidate_pct']}</td>"
+                 f"<td class=n>{x['local_min_after_pct']}</td><td class=n>{x['floating_islands']}, {x['floating_mm2']}</td></tr>")
+    H.append("</table></div>")
+    if r["pairs"]:
+        H.append(f"<p class=mut>Local difference of each pair of layers about the centre of the stack; area where it exceeds "
+                 f"{p['pair_list_above_pct']:g} %.</p><div class=wrap><table><tr><th>Layer</th><th>Mirror</th><th class=n>largest difference (%)</th>"
+                 "<th>at x, y</th><th class=n>area above (%)</th></tr>")
+        for x in r["pairs"]:
+            H.append(f"<tr><td>{e(x['layer'])}</td><td>{e(x['mirror'])}</td><td class=n>{x['max_difference_pct']}</td><td>{x['x']:.1f}, {x['y']:.1f}</td>"
+                     f"<td class=n>{x['area_above_pct']}</td></tr>")
+        H.append("</table></div>")
+    if r["isolated"]:
+        H.append(f"<p class=mut>Plated features of the outer layers in sparse copper (lowest local share along each net), impedance-controlled "
+                 f"and fast nets first ({r['isolated_total']} nets, {len(r['isolated'])} shown).</p><div class=wrap><table><tr><th>Layer</th><th>Net</th>"
+                 "<th>Why it matters</th><th class=n>local share (%)</th><th>at x, y</th><th>Feature</th><th class=n>places</th></tr>")
+        for x in r["isolated"]:
+            H.append(f"<tr><td>{e(x['layer'])}</td><td>{e(x['net'])}</td><td>{e(x['reason'])}</td><td class=n>{x['local_pct']}</td>"
+                     f"<td>{x['x']:.2f}, {x['y']:.2f}</td><td>{e(x['kind'])}</td><td class=n>{x['places']}</td></tr>")
+        H.append("</table></div>")
+    if r["floating"]:
+        H.append("<p class=mut>Copper without a net beside impedance-controlled and fast nets. The impedance change is a bound from the 2D "
+                 "solver at 1 GHz: a floating strip as wide as the island along the whole line (a row of dots changes it less), and for "
+                 "comparison the same strip grounded.</p><div class=wrap><table><tr><th>Layer</th><th>Net</th><th class=n>gap (mm)</th>"
+                 "<th class=n>island (mm2)</th><th class=n>track (mm)</th><th class=n>Z0 alone</th><th class=n>floating strip (%)</th>"
+                 "<th class=n>grounded strip (%)</th><th>at x, y</th></tr>")
+        for x in r["floating"]:
+            f_ = lambda k: "" if x.get(k) is None else f"{x[k]:+g}"
+            H.append(f"<tr><td>{e(x['layer'])}</td><td>{e(x['net'])}</td><td class=n>{x['gap_mm']}</td><td class=n>{x['island_mm2']}</td>"
+                     f"<td class=n>{x['track_mm'] if x['track_mm'] is not None else ''}</td><td class=n>{x.get('z_alone', '')}</td>"
+                     f"<td class=n>{f_('dz_floating_pct')}</td><td class=n>{f_('dz_grounded_pct')}</td><td>{x['x']:.2f}, {x['y']:.2f}</td></tr>")
+        H.append("</table></div>")
+    if r.get("fab_note"):
+        H.append(f"<p><b>Draft fabrication note</b> (review before sending): {e(r['fab_note'])}</p>")
+    for lay, img in (r.get("images") or {}).items():
+        H.append(f"<p><img src='{e(img)}' alt='local copper density and thieving areas, {e(lay)}'></p>")
+    return "".join(H)
+
+
 # ------------------------------------------------------------------------------------------------
 JUDGE_KINDS = {
     "observed": ("file", "sha256"),        # defects counted on built boards: the --observed file and its SHA-256
@@ -2762,6 +2820,13 @@ def run(board, cfg_path=None, fab=None, checks=None, out_dir=None, waivers=None,
                         f"{j['acute_deg']:g} deg (board config: {j['source']})", x["net"], x["layer"], x["x"], x["y"], value=x["angle_deg"],
                         limit=j["acute_deg"], unit="deg", basis=f"board config: {j['source']}"))
         ranks["copper"] = rank_copper(ctx)
+        from . import thieving
+        log("MF26 local copper density and thieving:")
+        ranks["copper_density"] = timed("density", lambda: thieving.rank(ctx, fabr, od, log=log))
+        s_ = ranks["copper_density"]["summary"]
+        log(f"  lowest local share {s_['lowest_local_pct']} %, largest pair difference {s_['largest_pair_difference_pct']} %, "
+            f"largest empty circle r {s_['largest_empty_radius_mm']} mm; {s_['isolated_sensitive']} controlled nets in sparse copper, "
+            f"{s_['floating_near_sensitive']} places of copper without a net beside them")
     if "drill" in want:
         log("MF13 holes:")
         rules["fab_drill"] = timed("drill", lambda: rule_fab_drill(ctx, fabr))
@@ -2853,7 +2918,7 @@ def run(board, cfg_path=None, fab=None, checks=None, out_dir=None, waivers=None,
             c.update(status="not run", note="not selected (--checks)" if grp not in want else "")
         elif name in RANKINGS:
             n = len(r.get("rows", []))
-            judged = bool(judge.get("source")) and name in ("reflow", "chips", "acid_trap")
+            judged = bool(judge.get("source")) and name in ("reflow", "chips", "acid_trap", "copper_density")
             c["status"] = "warn" if c["warn"] else ("ranked" if n else "nothing to rank")
             c["note"] = (f"{n} rows; " if n else "") + (f"judged with limits from the board config ({judge['source']})" if judged and c["warn"]
                                                        else "not judged: no published limit, not compared with fabricated boards")
@@ -3081,6 +3146,9 @@ def write_html(ev, path):
             H.append(f"<tr><td>{e(x['layer'])}</td><td class=n>{x['copper_pct']}</td><td class=n>{x['thickness_um']}</td><td>{e(x['mirror'])}</td>"
                      f"<td class=n>{x['difference_pct']}</td></tr>")
         H.append("</table></div>")
+    r = ranks.get("copper_density")
+    if r:
+        H.append(_density_html(r, e))
     r = ranks.get("reflow")
     if r and r["rows"]:
         p, s = r["params"], r["summary"]

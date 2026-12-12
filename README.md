@@ -24,7 +24,8 @@ measurements.
   vias included), dangling ends, breakout necks inside BGA and connector fields.
 - **Stitching**: a board-wide map of the distance to the nearest via joining the ground planes, with
   its percentiles and the largest via-free areas; return paths on boards without planes.
-- **Impedance**: a 2D field solver for every trace width and pair geometry on every layer, with
+- **Impedance**: a 2D field solver for every trace width and pair geometry on every layer (P/N tracks
+  up to 0.5 mm or 3 dielectric heights apart, whichever is wider, are a pair), with
   dielectric and conductor loss, copper roughness, etch and solder mask, against the targets of
   each signal class, with manufacturing corners (etch, dielectric thickness, permittivity).
 - **Crosstalk**: near- and far-end coupling for every victim and aggressor within range.
@@ -63,8 +64,9 @@ measurements.
   webs and openings, vias in pads, stencil apertures, land patterns, part spacing and what the
   assembly service accepts; whether KiCad's own design rules are as strict as the fabricator's; and
   whether the Gerber and drill files match the geometry that was checked. Separately, and without a
-  verdict, it ranks acute copper corners, each part's place in a modelled reflow, and how far apart in
-  time the two joints of each chip melt.
+  verdict, it ranks acute copper corners, each part's place in a modelled reflow, how far apart in
+  time the two joints of each chip melt, and the local copper density of each layer, with where copper
+  thieving could go and how much floating copper near a controlled line can move its impedance.
 
 ## Example: an FPGA carrier board
 
@@ -159,6 +161,7 @@ input reports `blocked` and says which:
 | `--slow` 3D tests | `OPENPCBSI_OPENEMS_PYTHON`: a Python with openEMS and CSXCAD |
 | #50, #80 (reference corpus, `--slow`) | `python3 tests/harness/corpus.py build` first (about an hour), which fetches the open boards from GitHub at their pinned commits and reads KiCad's demo boards from `KICAD_DEMOS` (default `/usr/share/kicad/demos`). Run `python3 -m openpcbsi correlate --fetch` before it, or the measured Antmicro board is skipped. The private boards (`OPENPCBSI_PILOT_BOARD`, `OPENPCBSI_AU7P_BACKPLANE_BOARD`) are skipped when unset. A `SNAPSHOT_VERSION` change needs the corpus built again. |
 | #98 (`--slow`) | network: RealPCB's public boards, fetched from GitHub at a pinned commit into the cache |
+| #106 (coupons) | `kicad-cli` on the `PATH` for the gerber2ems input set; without it that part is skipped |
 
 openpcbsi reads KiCad 10.0 and KiCad 10.99 board files as they are (the file reader, on kicad-monkey;
 footprints placed by `(transform ...)` included). Zone refill, KiCad's DRC and plots run with a
@@ -306,7 +309,9 @@ BGA fields included (with the figures the fabricator publishes for them).
 
 **Rankings** order places on the board by a measurement or a model that no published limit covers
 and that has not been compared with fabricated boards: acute corners in copper (`acid_trap`), copper
-share per layer, how each pad joins its pours (`thermal_relief`: spokes or solid), each part's distance from the board's median peak in a modelled reflow (`reflow`),
+share per layer, local copper density and copper thieving (`copper_density`: sparse areas, the largest empty circle, controlled
+nets in sparse copper, the local balance of each pair of layers, copper without a net beside controlled nets with a 2D bound on the
+impedance change, the area open for thieving and a draft fabrication note), how each pad joins its pours (`thermal_relief`: spokes or solid), each part's distance from the board's median peak in a modelled reflow (`reflow`),
 and the modelled time between the two joints of each chip melting (`chips`), each with a range over
 the assumed inputs. A ranking never passes or fails and does not change the exit code. It gets a
 limit only when the configuration supplies one with its source (`[dfm.judge]`), and
@@ -517,7 +522,9 @@ are (checked against KiCad's own reading of a 10.0 copy). Copper is rasterised p
 traces stay vector geometry.
 
 Each check uses its own model:
-- impedance and crosstalk: a 2D finite-volume field solver;
+- impedance and crosstalk: a 2D finite-volume field solver (copper beside a line on its own layer as
+  coplanar ground or as floating copper, checked against the exact coplanar-stripline and the grounded-CPW
+  closed forms);
 - DC drop: a resistive network of the copper;
 - PDN impedance: a cavity and capacitor network;
 - temperature: a 2.5D finite-volume model;
@@ -536,4 +543,6 @@ MIT, see [LICENSE](LICENSE). KiPI is not included; `deps/setup_kipi.sh` fetches 
 GPL-3.0 licence. `openpcbsi/regulator_data.py` (regulator reference voltages and switching frequencies) and
 `openpcbsi/emc_formulas.py` (cavity modes, skew common mode, loop radiation) are taken from
 [kicad-happy](https://github.com/aklofas/kicad-happy) (MIT, © 2025 Andrew Klofas), with its notice in each
-file.
+file. `openpcbsi/coupons.py` (transmission-line test coupons, `python3 -m openpcbsi.coupons OUT [--fab]`) is
+adapted from [FieldForge](https://github.com/0xSufi/fieldforge)'s coupon generator under the Apache License
+2.0 ([openpcbsi/licenses/Apache-2.0.txt](openpcbsi/licenses/Apache-2.0.txt)); the file lists its changes.

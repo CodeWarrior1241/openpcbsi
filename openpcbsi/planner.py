@@ -42,11 +42,32 @@ def _corners(stack, lname, refs, kind, w, g, xc, freqs):
     return min(out), max(out)
 
 
+# P/N tracks closer than this are a coupled pair: PAIR_GAP_MM, or PAIR_GAP_H dielectric heights to the layer's
+# nearest reference, whichever is wider (a 0.5 mm limit alone left loosely coupled pairs on thick dielectrics,
+# and pairs that separate on thin ones, judged neither as pairs nor as single lines)
+PAIR_GAP_MM, PAIR_GAP_H = 0.5, 3.0
+
+
+def pair_gap_limit(ctx, li):
+    """Widest gap (mm) at which two P/N tracks on layer li are measured as a pair."""
+    b = ctx.b
+    refs = ctx.ref_layers(li)
+    if not refs:
+        return PAIR_GAP_MM
+    cu = b.stack.cu(b.layers[li])
+    hs = []
+    for r in refs:
+        rc = b.stack.cu(b.layers[r])
+        hs.append(rc["z_top"] - cu["z_bot"] if rc["z_top"] >= cu["z_bot"] else cu["z_top"] - rc["z_bot"])
+    return max(PAIR_GAP_MM, PAIR_GAP_H * min(hs))
+
+
 def pair_geometries(ctx, where=None):
     """(layer, w, gap) -> length, from parallel P/N segment overlaps (exact vector geometry).
     `where`, if given, collects (layer, w, gap) -> {nets, longest overlap and its midpoint}."""
     b = ctx.b
     T = b.tracks
+    limit = {}
     out = defaultdict(float)
     seen = set()
     for pn, nn in ctx.partner.items():
@@ -73,7 +94,10 @@ def pair_geometries(ctx, where=None):
                 s2 = (T["x2"][j] - T["x1"][i]) * ux + (T["y2"][j] - T["y1"][i]) * uy
                 ov = min(La, max(s1, s2)) - max(0.0, min(s1, s2))
                 gap = d - (T["w"][i] + T["w"][j]) / 2
-                if ov > 0.1 and 0 < gap < 0.5:
+                li_ = int(T["layer"][i])
+                if li_ not in limit:
+                    limit[li_] = pair_gap_limit(ctx, li_)
+                if ov > 0.1 and 0 < gap < limit[li_]:
                     key = (int(T["layer"][i]), round(float(T["w"][i]), 4), round(gap, 3))
                     out[key] += ov
                     if where is not None:

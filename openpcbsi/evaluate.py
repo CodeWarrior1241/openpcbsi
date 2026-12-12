@@ -59,6 +59,7 @@ RULE_FAMILY = {
     "assembly": ("MF", "MF18"),
     "acid_trap": ("MF", "MF1"),
     "copper": ("MF", "MF21"),
+    "copper_density": ("MF", "MF26"),
     "reflow": ("MF", "MF7"),
     "chips": ("MF", "MF8"),
 }

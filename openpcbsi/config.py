@@ -128,7 +128,27 @@ DEFAULTS = {
         #   joint_dt_s = 0.5        chips whose joints melt further apart warn
         #   reflow_cold_c = 8.0     parts peaking more than this below the board median warn
         #   acute_deg = 60.0, acute_track_mm = 0.15   corners sharper than this on a track this thin warn
+        #   local_copper_min_pct = 15.0     a layer whose local copper share falls below this warns (MF26)
+        #   pair_difference_max_pct = 40.0  a pair of layers whose local copper differs by more warns (MF26)
+        #   thieving_dz_pct = 2.0           copper without a net that can move a controlled net's impedance more warns (MF26)
         "judge": {},
+        # MF26: local copper density and copper thieving. Figures a ranking lists by, not limits.
+        "thieving": {
+            "window_mm": 10.0,            # side of the window the local copper share is taken over
+            "cell_mm": 0.1,               # coarse grid of the measurement (a whole number of raster cells)
+            "list_below_pct": 20.0,       # local shares below this are counted and listed as sparse
+            "pair_list_above_pct": 30.0,  # local differences of a pair of layers above this are counted
+            "clear_mm": 0.5,              # open area for thieving: this far from other copper and holes
+            "edge_mm": 1.0,               # ... and from the board edge (at least the fabricator's copper-to-edge figure)
+            "keepout_h": 3.0,             # ... and this many dielectric heights from impedance-controlled and fast nets
+            "keepout_min_mm": 1.0,        #     but at least this far
+            "dot_mm": 1.5, "gap_mm": 0.5, # the pattern the note proposes and the density after thieving assumes
+            "report_within_mm": 2.0,      # copper without a net this close to a controlled or fast net is listed
+            "strip_max_mm": 5.0,          # widest floating strip the impedance bound assumes
+            "max_solves": 12,             # 2D solves for the impedance bound (closest first)
+            "note_min_mm2": 25.0,         # a layer gets a line in the draft note with at least this much open area
+            "list": 30,
+        },
     },
     "reflow": {
         "cell_mm": 2.0, "dt_s": 1.0,

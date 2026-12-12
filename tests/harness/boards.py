@@ -1073,3 +1073,23 @@ def two_class_board(out, name="two_class"):
     b.pair("F.Cu", "USB0_D", 5, 5.6, 20, w=0.12, gap=0.15)
     b.pair("F.Cu", "USB0_D", 8, 18, 20, w=0.2, gap=0.15)
     return b.save()
+
+
+def thieving_board(out, name="thieving"):
+    """MF26: a 60 x 40 mm 4-layer board with a known answer for each density figure. In1.Cu and In2.Cu are GND
+    planes. F.Cu: a GND pour over x 0.5-20 (dense), the 50-ohm net RF0 (0.2 mm, y = 20, x 30-55) alone in the
+    empty part, an island of copper without a net (a 2 x 1 mm capsule centred at (40, 21.0): 0.4 mm from RF0's
+    edge), a rule area (22-28, 2-8) and a non-plated hole of 3 mm at (25, 32). B.Cu: no copper (its largest empty
+    circle has a radius of 20 mm, half the board's height). A config beside the board gives RF0 its class."""
+    b = Board(_p(out, name), layers=4, size=(60, 40))
+    b.plane("In1.Cu", "GND")
+    b.plane("In2.Cu", "GND")
+    b.zone("F.Cu", [(0.5, 0.5), (20, 0.5), (20, 39.5), (0.5, 39.5)], "GND")
+    b.track("F.Cu", [(30, 20), (55, 20)], 0.2, "RF0")
+    b.graphic_line("F.Cu", 39.5, 21.0, 40.5, 21.0, 1.0)
+    b.rule_area(["F.Cu"], [(22, 2), (28, 2), (28, 8), (22, 8)])
+    b.footprint("H1", "hole", 25, 32, [{"num": "", "kind": "npth", "dx": 0, "dy": 0, "sx": 3.0, "sy": 3.0, "drill": 3.0, "shape": "circle"}])
+    b.save()
+    with open(b.path.replace(".kicad_pcb", ".openpcbsi.toml"), "w") as f:
+        f.write('[board]\nreference_nets = ["GND"]\n[classes.rf]\npatterns = ["RF0"]\nz_se = 50.0\n')
+    return b.path

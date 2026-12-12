@@ -334,9 +334,42 @@ stricter than what was built, or a false alarm of a check.
 |---------|-------|--------|-------|
 | `acid_trap` (MF1) | `copper` | Corners in copper of one net with an opening angle below 90° (less a measurement margin), thinnest track first. | The drafting rule of thumb about acute angles. No fabricator in the profile publishes a limit for it, and nothing here models etching. |
 | `copper` (MF21) | `copper` | Copper share of each layer and the difference between each pair of layers about the centre of the stack. | No published limit. |
+| `copper_density` (MF26) | `copper` | Local copper share of each layer (in a 10 mm window), its largest copper-free circle, plated features of the outer layers in sparse copper (impedance-controlled and fast nets first), the local difference of each pair of layers, copper without a net beside impedance-controlled and fast nets with a bound on the impedance change, and where copper thieving could go, with a draft fabrication note. | No published limit for plating or etch uniformity. |
 | `thermal_relief` (MF25) | `parts` | How each pad joins a pour of its own net: solid, or the number and width of its thermal spokes (measured on the zone fill in a band 80 um wide outside the pad), through-hole pads joined solid first. | No published limit; the fabricator's advice (Sierra: four spokes, 1/3 to 1/2 of the pad) is shown, not judged. |
 | `reflow` (MF7) | `reflow` | Parts by how far their modelled peak temperature lies from the board's median, with its sensitivity to the model's parameters. | Thermal model, below. |
 | `chips` (MF8) | `chips` | Two-terminal chips by the modelled time between their two joints reaching liquidus, with its sensitivity, and the land geometry. | Thermal model, below. |
+
+**Copper density and thieving (MF26).** Copper thieving is copper with no signal, usually floating
+dots or squares, added to empty areas so that a layer plates and etches evenly: in electroplating the
+current crowds onto isolated features of an outer layer, which plate thicker (and an outer-layer
+controlled line with them) than copper in dense areas; large empty inner areas etch and fill with resin
+unevenly; a layer much heavier than its mirror bends the board. The copper is read on a 0.1 mm grid.
+
+- *Local share*: the copper in a `window_mm` window around each point, over the part of the window on
+  the board (so the edge does not read as empty): minimum, 5th percentile, median, maximum, and the
+  share of the board below `list_below_pct`.
+- *Largest empty circle*: the distance transform of the copper-free board area; its radius and centre.
+- *Sparse plated features*: on the outer layers, every net's lowest local share along its tracks
+  (sampled every cell), vias and pads; nets below `list_below_pct`, impedance-controlled (a class with
+  `z_se` or `z_diff`) and fast (`nyquist_ghz` at or above `[em] fast_ghz`) nets first.
+- *Pair balance*: the largest local difference between each layer and its mirror about the centre,
+  and the share of the board where it exceeds `pair_list_above_pct`.
+- *Copper without a net* (`<no net>` copper: thieving, logos, floating pours, mounting pads) within
+  `report_within_mm` of an impedance-controlled or fast net on the same layer: the gap, the island's
+  size, and the 2D solver's Z0 of the nearest track alone, beside a floating strip as wide as the island
+  (up to `strip_max_mm`) along the whole line, and beside the same strip grounded. A floating conductor
+  is reduced exactly in the quasi-static limit (the Schur complement of the capacitance matrix), so the
+  strip figure bounds the change a row of dots at that distance can make. Differences below about
+  0.1 % are within the solver's resolution (the two solves use different grids).
+- *Open for thieving*: board area with no copper, at least `clear_mm` from copper and hole walls,
+  `edge_mm` (at least the fabricator's copper-to-edge figure) from the edge, `keepout_h` dielectric
+  heights to the layer's reference (at least `keepout_min_mm`) from impedance-controlled and fast nets,
+  and outside rule areas on the layer. The lowest local share is recomputed with that area filled by
+  the proposed pattern (`dot_mm` squares at `dot_mm + gap_mm` pitch), and a draft fabrication note
+  names the layers with at least `note_min_mm2` of open area. One image per layer shows the local share
+  and the open area.
+
+`[dfm.judge]` keys: `local_copper_min_pct`, `pair_difference_max_pct`, `thieving_dz_pct`.
 
 **Acute corners.** With E the distance from a wedge's tip to the nearest ball centre, the opening
 angle is 2 asin(r / E), which does not depend on r. A corner formed by a track is listed with the
@@ -418,6 +451,9 @@ joint_dt_s = 0.5          # chips whose joints melt further apart warn
 reflow_cold_c = 8.0       # parts peaking more than this below the median warn
 acute_deg = 60.0          # corners sharper than this ...
 acute_track_mm = 0.15     # ... on a track this thin or thinner warn
+local_copper_min_pct = 15.0     # a layer whose local copper share falls below this warns (MF26)
+pair_difference_max_pct = 40.0  # a pair of layers whose local copper differs by more warns (MF26)
+thieving_dz_pct = 2.0           # copper without a net that can move a controlled net's Z0 more warns (MF26)
 ```
 
 The source must be a table that can be checked: `kind = "observed"` names the `--observed` file and
@@ -448,8 +484,8 @@ instead of a score. That is the evidence a limit in `[dfm.judge]` should rest on
 - What the fabricator's CAM does to the files: etch compensation, changes to mask openings,
   panelisation.
 - The etched cross-section and the finished track width (the published tolerance is recorded).
-- Copper balance and warpage against a limit (none is published as a design rule; the figures are
-  listed).
+- Copper balance, warpage and plating uniformity against a limit (none is published as a design
+  rule; the copper shares, the local density and the areas open for thieving are listed).
 - Part height, shadowing in reflow, the second pass of a double-sided board.
 - A land pattern against its part's data sheet. Only two-pad chips are judged, and only on whether
   their EIA body can reach both pads.
@@ -557,6 +593,22 @@ workers = 0                    # worker processes; 0 = a quarter of the CPUs, at
 [dfm.fab_limits]               # override any resolved limit; marked "config" in the report
 mask_web_mm = 0.12
 
+[dfm.thieving]                 # MF26: figures it lists by, not limits
+window_mm = 10.0               # window of the local copper share
+cell_mm = 0.1                  # measurement grid
+list_below_pct = 20.0          # local shares below this are counted and listed as sparse
+pair_list_above_pct = 30.0     # local pair differences above this are counted
+clear_mm = 0.5                 # open for thieving: this far from copper and hole walls,
+edge_mm = 1.0                  #   from the board edge (at least the fabricator's copper-to-edge figure),
+keepout_h = 3.0                #   this many dielectric heights from impedance-controlled and fast nets,
+keepout_min_mm = 1.0           #   but at least this far
+dot_mm = 1.5                   # the proposed pattern: squares of dot_mm,
+gap_mm = 0.5                   #   gap_mm apart
+report_within_mm = 2.0         # copper without a net this close to a controlled net is listed
+strip_max_mm = 5.0             # widest floating strip the impedance bound assumes
+max_solves = 12                # 2D solves for the bound, closest first
+note_min_mm2 = 25.0            # open area a layer needs for a line in the draft note
+
 [reflow]
 zones_c = [110, 140, 160, 175, 185, 200, 260, 270]   # oven air per zone
 zone_s = 30
@@ -581,6 +633,7 @@ writes absolute ones).
 | `fab_files/` | The Gerber, drill and placement files plotted by the run and compared (marked by `.openpcbsi-plot`). |
 | `layer_<layer>.png` | Findings on each copper layer. |
 | `reflow_peak_top.png` | Modelled peak temperature of the top layer. |
+| `density_<layer>.png` | MF26: local copper share, and copper with the area open for thieving, per layer. |
 | `<board>_openpcbsi.kicad_pcb` | A copy of the board with a marker per warning and failure on User.9 (Cmts.User where the board has no User.9), written as text into the copy. |
 
 ### `dfm.json`

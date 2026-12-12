@@ -7,7 +7,7 @@ import time
 
 from . import xsec
 
-SOLVER_VERSIONS = {"xsec2d": "xsec-1", "pdn": "pdn-2", "dc": "dc-1", "thermal": "th-1", "si": "si-1", "em3d": "em3d-2",
+SOLVER_VERSIONS = {"xsec2d": "xsec-2", "pdn": "pdn-2", "dc": "dc-1", "thermal": "th-1", "si": "si-1", "em3d": "em3d-2",
                    "etch": "etch-2", "reflow": "rf-2"}
 
 
@@ -56,6 +56,18 @@ def cases_xsec2d(res_um=5.0):
     ac = xsec.stripline_alpha_c(w, b, t, er, f) * 20 / math.log(10) * 1e-3
     out.append(_case("stripline conductor loss at 5 GHz, w=0.2 t=35 um", "xsec2d", r["loss_c_db_mm"], ac, 15.0, "dB/mm",
                      "Pozar eq. 3.198 (approximate formula; informative)"))
+    # 8: coplanar ground beside a microstrip (line_with_neighbours): zero-thickness grounded CPW, side grounds
+    # 5 mm wide standing for unlimited ones
+    for w, g, h in ((0.5, 0.2, 0.2), (0.31, 0.30, 0.2104)):
+        r = xsec.line_with_neighbours(xsec.simple_section("microstrip", w, h, er), [(-1, g, 5.0, "ground"), (1, g, 5.0, "ground")], res_um)
+        z, ee = xsec.cpwg_ghione(w, g, h, er)
+        out.append(_case(f"grounded CPW w={w} g={g} h={h}: Z0", "xsec2d", r["Z0"], z, 3.0, "ohm",
+                         "Ghione and Naldi 1987, conformal mapping (t=0)"))
+    # 9: coplanar ground beside a centred stripline, exact
+    w, g, b = 0.2, 0.15, 0.45
+    r = xsec.line_with_neighbours(xsec.simple_section("stripline", w, None, er, b=b), [(-1, g, 3.0, "ground"), (1, g, 3.0, "ground")], res_um)
+    out.append(_case(f"coplanar stripline w={w} g={g} b={b}: Z0", "xsec2d", r["Z0"], xsec.coplanar_stripline(w, g, b, er), 1.5, "ohm",
+                     "conformal mapping (exact, t=0)"))
     return out
 
 

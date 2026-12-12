@@ -3177,6 +3177,115 @@ pdn = "openpcbsi"
               + (f"; {low[0]['f_mhz']} MHz (vias against the plane capacitance) matched to no mode" if low else ""))
 
 
+@case(105, "Copper density and thieving (MF26, ranking): local copper share, the largest empty circle, a controlled net in sparse copper, the local balance of each pair, copper without a net beside a 50-ohm line with a 2D bound on its impedance change, and the open areas for thieving clear of copper, holes, rule areas, the edge and the line; listed, not judged, unless [dfm.judge] gives sourced limits")
+def t105_thieving():
+    d = out_dir("t105")
+    sys.path.insert(0, ROOT)
+    b = boards.thieving_board(d)
+    r = dfm(b, "--checks", "copper")
+    need(r["ev"], f"no dfm.json: {r['err'][-400:]}")
+    rk = _rule(r["ev"], "copper_density")
+    need(_chk(r["ev"], "copper_density")["status"] == "ranked" and not [f for f in rk["findings"] if f["severity"] != "info"],
+         f"MF26 judged without limits: {_chk(r['ev'], 'copper_density')}")
+    rows = {e["layer"]: e for e in rk["rows"]}
+    # the largest empty circles: B.Cu has no copper (half the 40 mm height); on F.Cu the clear band above RF0 is 19.9 mm
+    need(abs(rows["B.Cu"]["empty_radius_mm"] - 20.0) <= 0.1, f"B.Cu empty circle r {rows['B.Cu']['empty_radius_mm']} (20 mm)")
+    need(abs(rows["F.Cu"]["empty_radius_mm"] - 9.95) <= 0.1, f"F.Cu empty circle r {rows['F.Cu']['empty_radius_mm']} (9.95 mm)")
+    need(rows["B.Cu"]["local_max_pct"] == 0 and rows["F.Cu"]["local_max_pct"] == 100, f"local shares {rows['F.Cu']}, {rows['B.Cu']}")
+    pairs = {e["layer"]: e for e in rk["pairs"]}
+    need(pairs["F.Cu"]["max_difference_pct"] == 100 and pairs["In1.Cu"]["max_difference_pct"] == 0, f"pairs {rk['pairs']}")
+    need(rows["B.Cu"]["local_min_after_pct"] > 30 and rows["F.Cu"]["local_min_after_pct"] > rows["F.Cu"]["local_min_pct"],
+         f"thieving does not raise the lowest share: {rows['B.Cu']}, {rows['F.Cu']}")
+    iso = rk["isolated"]
+    need(iso and iso[0]["net"] == "RF0" and "50" in iso[0]["reason"] and iso[0]["local_pct"] < 5, f"RF0 not first in sparse copper: {iso[:2]}")
+    fl = rk["floating"]
+    need(len(fl) == 1 and fl[0]["net"] == "RF0" and abs(fl[0]["gap_mm"] - 0.4) <= 0.03 and abs(fl[0]["island_mm"] - 1.0) <= 0.05,
+         f"the island beside RF0: {fl}")
+    f0 = fl[0]
+    need(f0.get("dz_floating_pct") is not None and f0["dz_grounded_pct"] < f0["dz_floating_pct"] < 0,
+         f"a floating strip must lower Z0 less than a grounded one: {f0}")
+    need("F.Cu" in rk["fab_note"] and "B.Cu" in rk["fab_note"] and "In1.Cu" not in rk["fab_note"], f"note: {rk['fab_note']}")
+    html = open(os.path.join(r["dir"], "dfm.html")).read()
+    need("MF26" in html and all(os.path.exists(os.path.join(r["dir"], im)) for im in rk["images"].values()), "no MF26 section or images")
+    # the open areas, cell by cell, against the construction
+    from openpcbsi import run as runmod, thieving, fab as fab_mod
+    bb, cfg, ctx = runmod.load(b)
+    bb.label_nonet_pads()
+    ctx.__init__(bb, cfg)
+    m = thieving.rank(ctx, fab_mod.resolve(fab_mod.load("jlcpcb"), bb, cfg), keep_maps=True)["_maps"]
+    G, cand = m["grid"], m["candidates"][0]
+    ii, jj = np.nonzero(cand)
+    x, y = G.xy(ii, jj)
+    tol = G.cs / 2 + 1e-9
+    to_rf = np.hypot(np.clip(x, 30, 55) - x, 20 - y) - 0.1
+    bad = {"rule area": int(np.sum((x > 22 + tol) & (x < 28 - tol) & (y > 2 + tol) & (y < 8 - tol))),
+           "RF0 (1 mm)": int(np.sum(to_rf < 1.0 - tol)),
+           "hole wall (0.5 mm)": int(np.sum(np.hypot(x - 25, y - 32) - 1.5 < 0.5 - tol)),
+           "edge (1 mm)": int(np.sum((x < 1 - tol) | (x > 59 + tol) | (y < 1 - tol) | (y > 39 + tol))),
+           "pour (0.5 mm)": int(np.sum(x < 20.5 - tol))}
+    need(not any(bad.values()), f"open cells too close: {bad}")
+    # with sourced limits the same figures warn
+    cfgp = toml(os.path.join(d, "judge.toml"), '[board]\nreference_nets = ["GND"]\n[classes.rf]\npatterns = ["RF0"]\nz_se = 50.0\n'
+                '[dfm.judge]\nsource = { kind = "assembler", document = "test data", date = "2026-12-10" }\n'
+                'local_copper_min_pct = 15.0\npair_difference_max_pct = 40.0\nthieving_dz_pct = 0.1\n')
+    r2 = dfm(b, "--checks", "copper", "-c", cfgp, out=os.path.join(d, "dfm_judged"))
+    kinds = {f["kind"] for f in _rule(r2["ev"], "copper_density")["findings"] if f["severity"] == "warning"}
+    need(kinds == {"local_density", "pair_balance", "floating_near_line"}, f"judged kinds {kinds}")
+    return ok(f"B.Cu empty r {rows['B.Cu']['empty_radius_mm']} mm, F.Cu {rows['F.Cu']['empty_radius_mm']} mm; RF0 at {iso[0]['local_pct']} % local copper; "
+            f"island {f0['gap_mm']} mm from RF0: Z0 {f0['z_alone']} ohm, {f0['dz_floating_pct']:+g} % floating, {f0['dz_grounded_pct']:+g} % grounded; "
+            f"open for thieving {rows['F.Cu']['candidate_pct']} % (F.Cu), {rows['B.Cu']['candidate_pct']} % (B.Cu), none too close; judged: {sorted(kinds)}")
+
+
+@case(106, "Transmission-line coupons (after FieldForge's generator): the same coupon is the same file; both readers read both coupons alike; the 50-ohm microstrip measures within 3 % of Hammerstad-Jensen and passes its target; the coupled pair's odd mode lies below the single line and its even mode above, and the impedance check measures its 0.6 mm gap as a pair (pairs up to 3 dielectric heights apart); with kicad-cli the gerber2ems input set is written")
+def t106_coupons():
+    d = out_dir("t106")
+    sys.path.insert(0, ROOT)
+    import hashlib
+    import json as _json
+    from openpcbsi import coupons, run as runmod, snapshot, xsec
+    cli = shutil.which("kicad-cli")
+    se, diff = coupons.write_all(d, fab=bool(cli))
+    h1 = [hashlib.sha256(open(p, "rb").read()).hexdigest() for p in (se, diff)]
+    coupons.write_all(os.path.join(d, "again"))
+    h2 = [hashlib.sha256(open(os.path.join(d, "again", os.path.basename(os.path.dirname(p)), os.path.basename(p)), "rb").read()).hexdigest()
+          for p in (se, diff)]
+    need(h1 == h2, "a coupon written twice differs")
+    for p, n_tr in ((se, 1), (diff, 2)):
+        b, cfg, ctx = runmod.load(p)
+        x = snapshot.cross_check(b.snap, runmod.CACHE)
+        need(not x.get("error") and x.get("n_problems") == 0, f"{os.path.basename(p)}: the readers differ: {x.get('error') or x.get('problems')}")
+        need(len(b.tracks["w"]) == n_tr and [(d_["t"], d_["er"]) for d_ in b.stack.dielectrics] == [(1.51, 4.5)]
+             and [b.layers[r] for r in ctx.ref_layers(0)] == ["B.Cu"], f"{os.path.basename(p)}: read {len(b.tracks['w'])} tracks, "
+             f"stack {b.stack.dielectrics}")
+    ref = _json.load(open(se.replace(".kicad_pcb", ".coupon.json")))["hammerstad_jensen_t0"]["z0_ohm"]
+    r = evaluate(se, "--checks", "impedance")
+    row = next(x for x in r["rep"]["checks"]["impedance"]["rows"] if "SE" in x["nets"])
+    need(abs(row["Z0"] - ref) / ref <= 0.03 and row["within_target"], f"SE coupon Z0 {row['Z0']} ohm, Hammerstad-Jensen {ref} ohm")
+    b, cfg, ctx = runmod.load(diff)
+    xc = cfg["xsec"]
+    single = xsec.solve_lines(xsec.build_section(b.stack, "F.Cu", ["B.Cu"], [coupons.DIFF_W], [], xc, xc["mask_er"]), xc["res_um"], (1e9,))["freqs"][0]
+    pair = xsec.solve_lines(xsec.build_section(b.stack, "F.Cu", ["B.Cu"], [coupons.DIFF_W] * 2, [coupons.DIFF_GAP], xc, xc["mask_er"]),
+                            xc["res_um"], (1e9,))["freqs"][0]
+    need(pair["Zodd"] < single["Z0"] < pair["Zeven"], f"coupled pair: Zodd {pair['Zodd']:.1f}, single {single['Z0']:.1f}, Zeven {pair['Zeven']:.1f}")
+    # the impedance check measures the pair as a pair: its 0.6 mm gap is under 3 dielectric heights (4.5 mm)
+    r2 = evaluate(diff, "--checks", "impedance")
+    prow = [x for x in r2["rep"]["checks"]["impedance"]["rows"] if x["kind"] == "pair"]
+    need(len(prow) == 1 and sorted(prow[0]["nets"]) == ["DP_N", "DP_P"] and abs(prow[0]["gap"] - coupons.DIFF_GAP) < 0.005
+         and abs(prow[0]["Zdiff_by_f"]["1GHz"] - pair["Zdiff"]) <= 0.005 * pair["Zdiff"], f"impedance check on the pair: {prow}")
+    fab_note = "kicad-cli not found: no gerber2ems inputs"
+    if cli:
+        for p, nports in ((se, 2), (diff, 4)):
+            fab = os.path.join(os.path.dirname(p), "fab")
+            stem = os.path.basename(p)[:-len(".kicad_pcb")]
+            want = [f"{stem}-{l}.gbr" for l in ("F_Cu", "B_Cu", "F_Mask", "B_Mask", "Edge_Cuts")] + ["stackup.json", f"{stem}-top-pos.csv"]
+            need(all(os.path.exists(os.path.join(fab, f)) for f in want), f"{stem}: missing {[f for f in want if not os.path.exists(os.path.join(fab, f))]}")
+            sim = _json.load(open(os.path.join(os.path.dirname(p), "simulation.json")))
+            need(len(sim["ports"]) == nports, f"{stem}: {len(sim['ports'])} ports")
+        fab_note = "gerber2ems inputs written"
+    return ok(f"SE coupon {row['Z0']} ohm (Hammerstad-Jensen, t=0: {ref}); impedance check pair row Zdiff {prow[0]['Zdiff_by_f']['1GHz']} ohm at 1 GHz; pair Zdiff {pair['Zdiff']:.1f} ohm (Zodd {pair['Zodd']:.1f} < "
+              f"{single['Z0']:.1f} < Zeven {pair['Zeven']:.1f}); readers agree; {fab_note}")
+
+
 @case(80,"Built boards: the review finds nothing on a fabricated board that a working board cannot have (holes cutting into each other, another net inside a pad opening, a chip that cannot reach its pads, a reading that differs from KiCad's plot or netlist)", slow=True)
 def t80_built_boards():
     sys.path.insert(0, os.path.join(ROOT, "tests", "harness"))

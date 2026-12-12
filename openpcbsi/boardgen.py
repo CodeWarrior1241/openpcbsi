@@ -195,6 +195,27 @@ class Board:
         self.b.Add(z)
         return z
 
+    def rule_area(self, layers, poly, name="keepout", fills=False, tracks=True, vias=True):
+        """A rule area (keep-out) on `layers`: no zone fills unless `fills`; tracks and vias allowed by default."""
+        z = pcbnew.ZONE(self.b)
+        z.SetIsRuleArea(True)
+        ls = pcbnew.LSET()
+        for l in layers:
+            ls.AddLayer(LAYER[l])
+        z.SetLayerSet(ls)
+        z.SetZoneName(name)
+        z.SetDoNotAllowZoneFills(not fills)
+        z.SetDoNotAllowTracks(not tracks)
+        z.SetDoNotAllowVias(not vias)
+        z.SetDoNotAllowPads(False)
+        z.SetDoNotAllowFootprints(False)
+        o = z.Outline()
+        o.NewOutline()
+        for x, y in poly:
+            o.Append(MM(x), MM(y))
+        self.b.Add(z)
+        return z
+
     def plane(self, layer, net, margin=0.5, priority=0, connect="full"):
         w, h = self.size
         return self.zone(layer, [(margin, margin), (w - margin, margin), (w - margin, h - margin), (margin, h - margin)],
@@ -234,7 +255,7 @@ class Board:
         return name + "_P", name + "_N"
 
     def footprint(self, ref, value, x, y, pads, fields=None, courtyard=None, side="F", fpid=None, fab=None, model=None, ref_at=None):
-        """pads: list of dicts {num, net, dx, dy, sx, sy, kind: smd|pth, drill, drill_y (an oblong hole), shape: rect|circle|custom, pintype,
+        """pads: list of dicts {num, net, dx, dy, sx, sy, kind: smd|pth|npth, drill, drill_y (an oblong hole), shape: rect|circle|custom, pintype,
         func, mask, prims, only, paste_margin}. `mask` (mm) opens the solder mask and the paste over an SMD pad,
         grown by that margin. A custom pad has an anchor of sx x sy and `prims`, rectangles (x0, y0, x1, y1)
         relative to the pad centre, that make its real copper. `only` = "paste" or "mask" makes a pad that
@@ -255,7 +276,7 @@ class Board:
             p = pcbnew.PAD(fp)
             p.SetNumber(str(d["num"]))
             kind = d.get("kind", "smd")
-            p.SetAttribute(pcbnew.PAD_ATTRIB_SMD if kind == "smd" else pcbnew.PAD_ATTRIB_PTH)
+            p.SetAttribute({"smd": pcbnew.PAD_ATTRIB_SMD, "npth": pcbnew.PAD_ATTRIB_NPTH}.get(kind, pcbnew.PAD_ATTRIB_PTH))
             shape = d.get("shape")
             SH = {"circle": pcbnew.PAD_SHAPE_CIRCLE, "oval": pcbnew.PAD_SHAPE_OVAL, "roundrect": pcbnew.PAD_SHAPE_ROUNDRECT,
                   "trapezoid": pcbnew.PAD_SHAPE_TRAPEZOID, "chamfered_rect": pcbnew.PAD_SHAPE_CHAMFERED_RECT}
@@ -296,7 +317,7 @@ class Board:
                 p.SetDrillSize(pcbnew.VECTOR2I(MM(dr), MM(d.get("drill_y", dr))))
                 if d.get("drill_y") and abs(d["drill_y"] - dr) > 1e-9:
                     p.SetDrillShape(pcbnew.PAD_DRILL_SHAPE_OBLONG)
-                p.SetLayerSet(pcbnew.PAD.PTHMask())
+                p.SetLayerSet(pcbnew.PAD.UnplatedHoleMask() if kind == "npth" else pcbnew.PAD.PTHMask())
             if shape == "custom":
                 lay = pcbnew.F_Cu if only is None else (pcbnew.F_Paste if only == "paste" else pcbnew.F_Mask)
                 if side != "F":

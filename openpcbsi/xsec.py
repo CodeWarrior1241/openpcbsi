@@ -7,8 +7,9 @@ surfaces receded by one grid step) with a Hammerstad-Groiss roughness factor. Di
 a wideband Djordjevic-Sarkar model fitted to the stackup's er and tan(delta) at er_ref_ghz.
 
 Models supported: trapezoidal conductors (etch factor), conformal solder mask, any number of
-dielectric slabs, a ground plane below and/or above. Not modelled: plane holes, nearby coplanar
-ground, frequency-dependent current crowding beyond Wheeler's rule.
+dielectric slabs, a ground plane below and/or above; copper beside a line on its own layer, grounded
+(coplanar ground, a grounded pour) or floating (thieving), by line_with_neighbours(). Not modelled:
+plane holes, frequency-dependent current crowding beyond Wheeler's rule.
 """
 import cmath
 import math
@@ -135,7 +136,8 @@ class Solver:
         if s.mask:
             zkeys += [s.mask["z_surface"] + s.mask["t"], zc_hi + s.mask["t"]]
         fz = 3 * h
-        self.xs = _axis(xkeys, xlo, xhi, h, 0.1, span_lo - 2 * hmax * 0 - 0.1, span_hi + 0.1)
+        fine_lo, fine_hi = getattr(s, "fine_span", None) or (span_lo, span_hi)   # line_with_neighbours: inside wide copper is coarse
+        self.xs = _axis(xkeys, xlo, xhi, h, 0.1, fine_lo - 0.1, fine_hi + 0.1)
         self.zs = _axis(zkeys, zlo, ztop, h, 0.05, max(zlo, zc_lo - 0.6 * hmax), min(ztop, zc_hi + 0.6 * hmax))
         NX, NZ = len(self.xs), len(self.zs)
         X, Z = np.meshgrid(self.xs, self.zs)        # nodes (NZ, NX)
@@ -417,6 +419,18 @@ def cohn_coupled_stripline(w, s, b, er):
     return z0e, z0o
 
 
+def cpwg_ghione(w, g, h, er):
+    """Zero-thickness coplanar waveguide with a ground plane below at h and side grounds of unlimited
+    width: Z0 and eeff by conformal mapping (Ghione and Naldi 1987; Wadell, Transmission Line Design
+    Handbook, 3.4.3)."""
+    k = w / (w + 2 * g)
+    k3 = math.tanh(math.pi * w / (4 * h)) / math.tanh(math.pi * (w + 2 * g) / (4 * h))
+    r1, r3 = _kratio(k), _kratio(k3)          # K(k)/K(k'), K(k3)/K(k3')
+    q = (1 / r1) * r3
+    ee = (1 + er * q) / (1 + q)
+    return 60 * math.pi / math.sqrt(ee) / (r1 + r3), ee
+
+
 def stripline_alpha_c(w, b, t, er, f, sigma=SIGMA_CU):
     """Wheeler-based stripline conductor loss (Pozar 3.7), Np/m. For sqrt(er) Z0 < 120."""
     Rs = skin_rs(f, sigma)
@@ -445,3 +459,48 @@ def simple_section(kind, w, h, er, t=0.0, gap=None, b=None, tand=0.0):
         sec.add_conductor(-(w + gap) / 2, w, z0, t)
         sec.add_conductor((w + gap) / 2, w, z0, t)
     return sec
+
+
+def coplanar_stripline(w, g, b, er):
+    """Zero-thickness strip centred between two planes b apart, with coplanar ground of unlimited width g
+    from each edge: exact by conformal mapping, Z0 = 30 pi / sqrt(er) K(k')/K(k),
+    k = tanh(pi w / (2 b)) / tanh(pi (w + 2 g) / (2 b)) (as g grows, Cohn's stripline)."""
+    k = math.tanh(math.pi * w / (2 * b)) / math.tanh(math.pi * (w + 2 * g) / (2 * b))
+    return 30 * math.pi / math.sqrt(er) / _kratio(k)
+
+
+def line_with_neighbours(sec, neighbours, res_um=5.0, f_hz=1e9):
+    """Z0 and eeff of a section's first conductor with copper beside it on its own layer.
+
+    `neighbours`: [(side, gap_mm, width_mm, kind)], side -1 (left) or +1 (right), gap from the line's
+    edge, kind "ground" (held at 0 V: coplanar ground, a grounded pour) or "floating" (no net charge:
+    thieving copper). The Maxwell capacitance matrices (vacuum and dielectric) are reduced to the line:
+    grounded conductors drop out, floating ones by the Schur complement C11 - C1F CFF^-1 CF1, which is
+    exact in the quasi-static limit. A floating strip along the whole line bounds the effect of a row of
+    dots at the same distance. Lossless quasi-TEM: Z0 = 1 / (c sqrt(C0 C)), eeff = C / C0."""
+    import copy
+    s2 = copy.deepcopy(sec)
+    c0 = s2.conductors[0]
+    etch = (c0["wb"] - c0["wt"]) / (2 * c0["t"]) if c0["t"] > 0 else 0.0
+    floating = []
+    for side, gap, width, kind in neighbours:
+        if kind not in ("ground", "floating"):
+            raise ValueError(f"neighbour kind {kind!r}: ground or floating")
+        xc = c0["xc"] + side * (c0["wb"] / 2 + gap + width / 2)
+        s2.add_conductor(xc, width, c0["z0"], c0["t"], etch)
+        if kind == "floating":
+            floating.append(len(s2.conductors) - 1)
+    # the fine grid covers the line and its gaps; edges further out are refined by their own keys
+    reach = max([gap for _, gap, _, _ in neighbours if gap < 10 * c0["wb"] + 1.0] + [0.0])
+    s2.fine_span = (c0["xc"] - c0["wb"] / 2 - reach, c0["xc"] + c0["wb"] / 2 + reach)
+    solver = Solver(s2, res_um)
+
+    def reduce(M):
+        M = np.asarray(M.real, float)
+        if not floating:
+            return float(M[0, 0])
+        F = floating
+        return float(M[0, 0] - M[0, F] @ np.linalg.solve(M[np.ix_(F, F)], M[F, 0]))
+    c_vac = reduce(solver.capacitance(None))
+    c_die = reduce(solver.capacitance(f_hz))
+    return {"Z0": 1.0 / (C0 * math.sqrt(c_vac * c_die)), "eeff": c_die / c_vac, "nodes": int(solver.lab.size)}
